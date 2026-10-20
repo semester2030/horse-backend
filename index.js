@@ -34,6 +34,7 @@ const swaggerUi = require('swagger-ui-express');
 const roles = require('./account_roles');
 const detailMedia = require('./detail_media');
 const matchingEngine = require('./matching_engine');
+const { resolveServicePublishFields } = require('./service_publish_policy');
 const { validateSheepListing } = require('./sheep_listing');
 const { registerAccountLifecycleRoutes } = require('./account_lifecycle');
 const {
@@ -2260,13 +2261,19 @@ app.post('/services', auth, requireSessionUser, (req, res) => {
     }
     body.applicableSpecies = species;
   }
+  // حساب المطوّر مستثنى من مراجعة الخدمات — يُنشر مباشرة.
+  const publish = resolveServicePublishFields(req.authUser, body);
+  Object.assign(body, publish);
+  if (publish.reviewBypass === 'developer') {
+    delete body.pendingReview;
+  }
   const serviceId = id();
   const service = {
     id: serviceId,
     ...body,
     type: serviceType || body?.type,
     providerId: req.authUserId,
-    createdAt: new Date().toISOString(),
+    createdAt: publish.approvedAt || new Date().toISOString(),
   };
   store.services.set(serviceId, service);
   const geo = indexServiceOnMap(service);
