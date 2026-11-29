@@ -1,0 +1,12 @@
+DROP TABLE IF EXISTS identity_request_idempotency;
+DROP TABLE IF EXISTS identity_notice_outbox;
+DROP TABLE IF EXISTS identity_account_deletions;
+DROP TABLE IF EXISTS identity_audit_events;
+DROP TABLE IF EXISTS identity_import_state;
+DROP TABLE IF EXISTS identity_deleted_users;
+DROP TABLE IF EXISTS identity_access_tokens;
+DROP TABLE IF EXISTS identity_refresh_tokens;
+DROP TABLE IF EXISTS identity_admin_users;
+DROP TABLE IF EXISTS identity_password_resets;
+DROP TABLE IF EXISTS identity_users;
+DROP TABLE IF EXISTS identity_schema_migrations;

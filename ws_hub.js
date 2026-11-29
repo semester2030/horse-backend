@@ -514,7 +514,62 @@ function createWsHub(options = {}) {
     }
   }
 
-  function handleUpgrade(req, socket, head) {
+  let acceptingUpgrades = true;
+
+  /**
+   * Close every connected client: clear heartbeats/rooms and destroy sockets.
+   * Further upgrades are rejected until resumeAccepting() — used when the same
+   * hub is bound to a new HTTP server. Closed sockets are not revived.
+   */
+  function closeAll({ code = 1001, reason = 'server shutting down' } = {}) {
+    acceptingUpgrades = false;
+    const snapshot = [...clients];
+    for (const client of snapshot) {
+      try {
+        if (client._heartbeatTimer) {
+          clearInterval(client._heartbeatTimer);
+          client._heartbeatTimer = null;
+        }
+      } catch (_) {
+        /* ignore */
+      }
+      try {
+        const sock = client.socket;
+        if (sock && !sock.destroyed) {
+          try {
+            const reasonBuf = Buffer.from(String(reason).slice(0, 120), 'utf8');
+            const payload = Buffer.alloc(2 + reasonBuf.length);
+            payload.writeUInt16BE(code & 0xffff, 0);
+            reasonBuf.copy(payload, 2);
+            sock.write(encodeControlFrame(0x8, payload));
+          } catch (_) {
+            /* best-effort close frame */
+          }
+          try {
+            sock.destroy();
+          } catch (_) {
+            /* ignore */
+          }
+        }
+      } catch (_) {
+        /* ignore */
+      }
+      leaveAll(client);
+    }
+    clients.clear();
+    rooms.clear();
+  }
+
+  /** Allow new upgrades after closeAll. Does not restore previous clients. */
+  function resumeAccepting() {
+    acceptingUpgrades = true;
+  }
+
+  async function handleUpgrade(req, socket, head) {
+    if (!acceptingUpgrades) {
+      socket.destroy();
+      return;
+    }
     const url = new URL(req.url || '/', 'http://localhost');
     if (url.pathname !== '/ws' && url.pathname !== '/ws/') {
       socket.destroy();
@@ -523,7 +578,14 @@ function createWsHub(options = {}) {
     const token =
       url.searchParams.get('token') ||
       (req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    const user = resolveUserFromToken(token);
+    let user;
+    try {
+      user = await resolveUserFromToken(token);
+    } catch (_) {
+      socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (!user || !user.id) {
       try {
         require('./auctions/services/haraj_observability').logStructured('info', 'ws.auth_failure', {
@@ -559,6 +621,7 @@ function createWsHub(options = {}) {
     const client = {
       connectionId,
       userId: String(user.id),
+      socket,
       rooms: new Set(),
       lastPongAt: Date.now(),
       lastReceivedSequenceByRoom: new Map(),
@@ -645,6 +708,9 @@ function createWsHub(options = {}) {
 
   return {
     handleUpgrade,
+    closeAll,
+    resumeAccepting,
+    isAcceptingUpgrades: () => acceptingUpgrades,
     publish,
     publishSequenced,
     publishNegotiation,

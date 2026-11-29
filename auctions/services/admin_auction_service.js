@@ -15,6 +15,8 @@ const {
   getHostBookingForAuction,
 } = require('./auction_query_service');
 
+const { assertUuid } = require('../http_errors');
+
 const ADMIN_BIDS_PAGE = 50;
 const ADMIN_TIMELINE_CAP = 100;
 const ADMIN_RISK_CAP = 50;
@@ -45,6 +47,7 @@ async function listBidderAggregates(pool, auctionId) {
 }
 
 async function getAdminAuctionDetail(pool, auctionId, { wsHub } = {}) {
+  assertUuid(auctionId);
   const { rows } = await pool.query(
     `SELECT a.*, l.listing_id, l.video_id, l.title AS lot_title
      FROM auctions a JOIN auction_lots l ON l.id = a.lot_id WHERE a.id = $1`,

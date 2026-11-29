@@ -13,7 +13,7 @@ const {
   BLOCKING_STATUSES,
   FREEING_STATUSES,
   expireStalePendingBookings,
-} = require('./booking_occupancy');
+} = require('./src/modules/bookings/booking_occupancy');
 
 function service(id, totalSpaces) {
   return { id, type: 'stable', totalSpaces };

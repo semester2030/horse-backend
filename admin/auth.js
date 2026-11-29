@@ -79,6 +79,7 @@ function publicAdmin(admin) {
 }
 
 function seedSuperAdmin(ctx) {
+  if (ctx.identityStore) return;
   if (ctx.store.adminUsers.size > 0) return;
   const email = (process.env.ADMIN_EMAIL || 'admin@nomas.sa').toLowerCase().trim();
   const password = process.env.ADMIN_PASSWORD || 'NomasAdmin2026!';
@@ -112,13 +113,20 @@ function createAdminAuthMiddleware(ctx) {
     if (!payload || !payload.sub) {
       return res.status(401).json({ message: 'جلسة الإدارة منتهية — سجّل الدخول مجدداً' });
     }
-    const admin = ctx.store.adminUsers.get(String(payload.sub));
-    if (!admin || !admin.active) {
-      return res.status(401).json({ message: 'حساب الإدارة غير نشط' });
+    const finish = (admin) => {
+      if (!admin || !admin.active) {
+        return res.status(401).json({ message: 'حساب الإدارة غير نشط' });
+      }
+      req.adminUser = admin;
+      req.adminUserId = admin.id;
+      next();
+    };
+    if (!ctx.identityStore) {
+      return finish(ctx.store.adminUsers.get(String(payload.sub)));
     }
-    req.adminUser = admin;
-    req.adminUserId = admin.id;
-    next();
+    ctx.identityStore.getAdmin(String(payload.sub)).then((row) => {
+      finish(row ? row.admin : null);
+    }).catch((err) => next(err));
   };
 }
 

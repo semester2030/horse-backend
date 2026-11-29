@@ -139,11 +139,13 @@ async function runVideoMediaCleanupTick({
   store,
   saveStore,
   deleteStreamUid,
+  domainStore,
   limitPerTick = 20,
 } = {}) {
   if (!store?.videos || typeof deleteStreamUid !== 'function') {
     return { processed: 0, deleted: 0, failed: 0, skipped: 0 };
   }
+  if (domainStore) store.videos = await domainStore.readMap('videos');
   let processed = 0;
   let deleted = 0;
   let failed = 0;
@@ -189,7 +191,21 @@ async function runVideoMediaCleanupTick({
 
     if (dirty) {
       store.videos.set(working.id, working);
-      if (typeof saveStore === 'function') saveStore();
+      if (domainStore) {
+        const removedUids = new Set(
+          readCleanupQueue(video).filter((uid) => !readCleanupQueue(working).includes(uid)),
+        );
+        await domainStore.withUnit(['videos'], (local) => {
+          const current = local.videos.get(working.id);
+          if (!current) return;
+          const next = { ...current };
+          const live = readCleanupQueue(current).filter((uid) => !removedUids.has(uid));
+          next.pendingCleanupCloudflareVideoIds = live;
+          delete next.pendingCleanupCloudflareVideoId;
+          if (live.length === 0) delete next.mediaCleanupAllowCurrentUid;
+          local.videos.set(working.id, next);
+        }, { lock: `video:${working.id}` });
+      } else if (typeof saveStore === 'function') saveStore();
     }
   }
 
@@ -200,6 +216,7 @@ function createVideoMediaCleanupWorker({
   store,
   saveStore,
   deleteStreamUid,
+  domainStore,
   intervalMs = 60_000,
 } = {}) {
   let timer = null;
@@ -213,6 +230,7 @@ function createVideoMediaCleanupWorker({
         store,
         saveStore,
         deleteStreamUid,
+        domainStore,
       });
     } finally {
       running = false;

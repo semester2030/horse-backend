@@ -93,6 +93,22 @@ async function latestDecision(client, auctionId) {
   return rows[0] || null;
 }
 
+async function latestInternalNote(client, auctionId) {
+  const { rows } = await client.query(
+    `SELECT payload->>'internalNote' AS note
+     FROM auction_events
+     WHERE auction_id = $1
+       AND event_type = ANY($2::text[])
+       AND NULLIF(BTRIM(COALESCE(payload->>'internalNote', '')), '') IS NOT NULL
+     ORDER BY created_at DESC, NULLIF(payload->>'at', '') DESC NULLS LAST, id DESC
+     LIMIT 1`,
+    [auctionId, AUCTIONEER_TOUCH],
+  );
+  const note = rows[0]?.note;
+  if (note == null || !String(note).trim()) return null;
+  return String(note);
+}
+
 async function hasAccepted(client, auctionId) {
   const { rows } = await client.query(
     `SELECT 1 FROM auction_events
@@ -162,8 +178,9 @@ async function attachReview(client, row, { internal = false } = {}) {
     harajReview.inspection = submitted.payload.inspection;
     harajReview.inspectionSource = 'SELLER_PROVIDED';
   }
-  if (internal && decision?.payload?.internalNote) {
-    harajReview.internalNote = decision.payload.internalNote;
+  if (internal) {
+    const note = await latestInternalNote(client, row.id);
+    if (note) harajReview.internalNote = note;
   }
   return mapLot(row, { harajReview, isApproved: approved });
 }

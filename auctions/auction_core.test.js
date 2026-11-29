@@ -52,6 +52,7 @@ describe('Auction V1 — unit (no PostgreSQL required)', () => {
   });
 
   it('Store Release isolation — app_config enableAuctions default false', () => {
+    // Flutter contract. Missing file fails this test; it is not skipped and not a Postgres result.
     const src = fs.readFileSync(APP_CONFIG_PATH, 'utf8');
     assert.match(src, /enableAuctions/);
     assert.match(src, /defaultValue: false/);
@@ -101,6 +102,8 @@ describe('Auction V1 — PostgreSQL integration', () => {
       console.log('[auctions test] SKIP integration — set AUCTIONS_TEST_DATABASE_URL');
       return;
     }
+    const { assertIsolatedTestDatabase } = require('../src/storage/isolated_database');
+    assertIsolatedTestDatabase(url);
     process.env.AUCTIONS_DATABASE_URL = url;
     process.env.ENABLE_AUCTIONS = 'true';
     delete require.cache[require.resolve('./db')];

@@ -4,6 +4,7 @@
  *
  * Always uses STAGING HTTPS origin for codec proof (not local http:// override).
  */
+const test = require('node:test');
 const assert = require('assert');
 
 // Isolate from polluted NOMAS_PUBLIC_BASE=http://127.0.0.1 used by local servers.
@@ -29,7 +30,7 @@ async function run() {
     PNG = require('pngjs').PNG;
   } catch (e) {
     console.error(
-      'MISSING_DEPS: run npm install qrcode jsqr pngjs --no-save in backend/',
+      'MISSING_DEPS: qrcode jsqr pngjs must be installed from devDependencies (npm ci)',
     );
     throw e;
   }
@@ -103,7 +104,6 @@ async function run() {
   console.log('PASS PH02-TEST-008R QR decoded URL resolves to same entity');
 }
 
-run().catch((e) => {
-  console.error(e);
-  process.exit(1);
+test('QR encode/decode matches staging canonical URL', async () => {
+  await run();
 });

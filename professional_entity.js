@@ -3,10 +3,24 @@
  * Owner-only v1 · one entity per owner · store.json Map persistence
  */
 
+const {
+  SLUG_MIN,
+  SLUG_MAX,
+  RESERVED_SLUGS,
+  ensurePeStore,
+  normalizeSlug,
+  findByOwner,
+  findBySlug,
+  validateSlug,
+} = require('./src/modules/entities/entity_lookup');
+const {
+  registerEntityListingRoutes,
+  ensureRelationStore,
+} = require('./professional_entity_listings');
+
 const DISPLAY_NAME_MAX = 80;
+
 const DESCRIPTION_MAX = 2000;
-const SLUG_MIN = 3;
-const SLUG_MAX = 48;
 
 const ENTITY_TYPES = new Set([
   'camel_showroom',
@@ -29,43 +43,8 @@ const CONTACT_POLICIES = new Set([
   'hidden',
 ]);
 
-const RESERVED_SLUGS = new Set([
-  'me',
-  'admin',
-  'api',
-  'www',
-  'nomas',
-  'null',
-  'undefined',
-  'create',
-  'new',
-  'edit',
-  'settings',
-  'official',
-  'support',
-  'help',
-  'public',
-  's',
-]);
-
-function ensurePeStore(store) {
-  if (!store.professionalEntities) store.professionalEntities = new Map();
-}
-
 function ensureImageAssets(store) {
   if (!store.imageAssets) store.imageAssets = new Map();
-}
-
-function normalizeSlug(raw) {
-  let s = String(raw || '')
-    .trim()
-    .toLowerCase()
-    .replace(/\s+/g, '-')
-    .replace(/_/g, '-')
-    .replace(/[^a-z0-9\u0600-\u06ff-]/g, '')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '');
-  return s;
 }
 
 function slugFromDisplayName(name) {
@@ -76,23 +55,6 @@ function slugFromDisplayName(name) {
   );
   if (base.length >= SLUG_MIN) return base.slice(0, SLUG_MAX);
   return `entity-${Date.now().toString(36)}`;
-}
-
-function findByOwner(store, userId) {
-  ensurePeStore(store);
-  return [...store.professionalEntities.values()].find(
-    (e) => String(e.ownerUserId) === String(userId),
-  );
-}
-
-function findBySlug(store, slug, { excludeId } = {}) {
-  ensurePeStore(store);
-  const n = normalizeSlug(slug);
-  return [...store.professionalEntities.values()].find(
-    (e) =>
-      normalizeSlug(e.publicSlug) === n &&
-      (!excludeId || String(e.id) !== String(excludeId)),
-  );
 }
 
 function isHttpsUrl(u) {
@@ -288,9 +250,10 @@ function productionCanonicalDomainConfigured() {
   return Boolean(String(process.env.NOMAS_PRODUCTION_CANONICAL_DOMAIN || '').trim());
 }
 
-function ownerPublicPhone(store, ownerUserId) {
-  if (!store?.users || !ownerUserId) return '';
-  const user = store.users.get(String(ownerUserId));
+function ownerPublicPhone(store, ownerUserId, owner, resolved) {
+  const user = resolved
+    ? owner
+    : (owner || (store?.users && ownerUserId ? store.users.get(String(ownerUserId)) : null));
   const phone = String(user?.phone || '').trim();
   if (!phone) return '';
   return phone.replace(/[^\d+]/g, '');
@@ -338,7 +301,7 @@ function publicEntity(e, { includePrivate = false } = {}) {
  * PH-02 — visitor-safe DTO. Never includes ownerUserId / asset internals / version.
  * publicPhone only when contactPolicy intentionally publishes phone/whatsapp.
  */
-function toPublicVisitorDto(e, { store } = {}) {
+function toPublicVisitorDto(e, { store, owner } = {}) {
   if (!e) return null;
   const contactPolicy = e.contactPolicy || 'in_app';
   const loc = e.publicLocation || null;
@@ -368,7 +331,7 @@ function toPublicVisitorDto(e, { store } = {}) {
     store &&
     (contactPolicy === 'phone' || contactPolicy === 'whatsapp')
   ) {
-    const phone = ownerPublicPhone(store, e.ownerUserId);
+    const phone = ownerPublicPhone(store, e.ownerUserId, owner, Boolean(owner) || owner === null);
     if (phone) out.publicPhone = phone;
   }
   return out;
@@ -383,25 +346,6 @@ function validateDisplayName(name) {
   return { ok: true, value: n };
 }
 
-function validateSlug(slug) {
-  const s = normalizeSlug(slug);
-  if (s.length < SLUG_MIN || s.length > SLUG_MAX) {
-    return {
-      ok: false,
-      message: `المعرّف العام يجب أن يكون بين ${SLUG_MIN} و ${SLUG_MAX} حرفاً`,
-      code: 'INVALID_SLUG',
-    };
-  }
-  if (RESERVED_SLUGS.has(s)) {
-    return {
-      ok: false,
-      message: 'هذا المعرّف العام محجوز',
-      code: 'RESERVED_SLUG',
-    };
-  }
-  return { ok: true, value: s };
-}
-
 /** Serialize professionalEntities Map → plain object (store.json shape). */
 function serializeProfessionalEntities(store) {
   ensurePeStore(store);
@@ -414,24 +358,46 @@ function loadProfessionalEntities(data) {
   return new Map(Object.entries(data));
 }
 
+async function ownerRecord(identityStore, store, ownerUserId) {
+  if (identityStore && ownerUserId) {
+    const row = await identityStore.getUser(ownerUserId);
+    return row ? row.user : null;
+  }
+  return store?.users?.get?.(String(ownerUserId)) || null;
+}
+
 function createProfessionalEntityApi({
   store,
   saveStore,
   id,
   auth,
   requireSessionUser,
+  identityStore,
+  domainStore,
 }) {
   function registerAppRoutes(app) {
     ensurePeStore(store);
     ensureImageAssets(store);
+    ensureRelationStore(store);
+    registerEntityListingRoutes(app, {
+      store,
+      saveStore,
+      id,
+      auth,
+      requireSessionUser,
+      domainStore,
+    });
 
     /** GET /professional-entities/me */
     app.get(
       '/professional-entities/me',
       auth,
       requireSessionUser,
-      (req, res) => {
-        const entity = findByOwner(store, req.authUserId);
+      async (req, res, next) => {
+        try {
+        const entity = domainStore
+          ? findByOwner({ professionalEntities: await domainStore.readMap('professionalEntities') }, req.authUserId)
+          : findByOwner(store, req.authUserId);
         if (!entity) {
           return res.status(404).json({
             message: 'لا توجد جهة مهنية لهذا الحساب',
@@ -439,6 +405,7 @@ function createProfessionalEntityApi({
           });
         }
         return res.json({ entity: publicEntity(entity, { includePrivate: true }) });
+        } catch (err) { next(err); }
       },
     );
 
@@ -450,19 +417,26 @@ function createProfessionalEntityApi({
       '/professional-entities/me/preview',
       auth,
       requireSessionUser,
-      (req, res) => {
-        const entity = findByOwner(store, req.authUserId);
+      async (req, res, next) => {
+        try {
+        const entity = domainStore
+          ? findByOwner({ professionalEntities: await domainStore.readMap('professionalEntities') }, req.authUserId)
+          : findByOwner(store, req.authUserId);
         if (!entity) {
           return res.status(404).json({
             message: 'لا توجد جهة مهنية لهذا الحساب',
             code: 'ENTITY_NOT_FOUND',
           });
         }
+        const owner = await ownerRecord(identityStore, store, entity.ownerUserId);
         res.set('Cache-Control', 'no-store');
         return res.json({
-          entity: toPublicVisitorDto(entity, { store }),
+          entity: toPublicVisitorDto(entity, { store, owner }),
           ownerPreview: true,
         });
+        } catch (err) {
+          next(err);
+        }
       },
     );
 
@@ -472,7 +446,8 @@ function createProfessionalEntityApi({
      * paused → ENTITY_PAUSED
      * active → Public DTO
      */
-    app.get('/professional-entities/public/:slug', (req, res) => {
+    app.get('/professional-entities/public/:slug', async (req, res, next) => {
+      try {
       const slugCheck = validateSlug(req.params.slug);
       if (!slugCheck.ok) {
         return res.status(400).json({
@@ -480,7 +455,9 @@ function createProfessionalEntityApi({
           code: slugCheck.code || 'INVALID_SLUG',
         });
       }
-      const entity = findBySlug(store, slugCheck.value);
+      const entity = domainStore
+        ? findBySlug({ professionalEntities: await domainStore.readMap('professionalEntities') }, slugCheck.value)
+        : findBySlug(store, slugCheck.value);
       const status = entity?.publicationStatus || 'draft';
       if (!entity || status === 'draft') {
         res.set('Cache-Control', 'no-store');
@@ -499,7 +476,11 @@ function createProfessionalEntityApi({
       // active — short TTL; clients should refetch on reopen
       res.set('Cache-Control', 'private, max-age=60');
       res.set('ETag', `W/"pe-${entity.id}-${entity.updatedAt || ''}-${entity.version || 1}"`);
-      return res.json({ entity: toPublicVisitorDto(entity, { store }) });
+      const owner = await ownerRecord(identityStore, store, entity.ownerUserId);
+      return res.json({ entity: toPublicVisitorDto(entity, { store, owner }) });
+      } catch (err) {
+        next(err);
+      }
     });
 
     /**
@@ -511,7 +492,8 @@ function createProfessionalEntityApi({
       '/professional-entities/public/:slug/contact',
       auth,
       requireSessionUser,
-      (req, res) => {
+      async (req, res, next) => {
+        try {
         const slugCheck = validateSlug(req.params.slug);
         if (!slugCheck.ok) {
           return res.status(400).json({
@@ -542,7 +524,8 @@ function createProfessionalEntityApi({
             code: 'CONTACT_HIDDEN',
           });
         }
-        const phone = ownerPublicPhone(store, entity.ownerUserId);
+        const owner = await ownerRecord(identityStore, store, entity.ownerUserId);
+        const phone = ownerPublicPhone(store, entity.ownerUserId, owner, Boolean(identityStore));
         const channels = [];
         if (phone) {
           if (contactPolicy === 'phone' || contactPolicy === 'in_app') {
@@ -560,6 +543,9 @@ function createProfessionalEntityApi({
           channels: [...new Set(channels)],
           contactAvailable: channels.length > 0,
         });
+        } catch (err) {
+          next(err);
+        }
       },
     );
 
@@ -568,9 +554,11 @@ function createProfessionalEntityApi({
       '/professional-entities/:id',
       auth,
       requireSessionUser,
-      (req, res) => {
-        ensurePeStore(store);
-        const entity = store.professionalEntities.get(String(req.params.id));
+      async (req, res, next) => {
+        try {
+        const entity = domainStore
+          ? (await domainStore.getDoc('professionalEntities', String(req.params.id)) || {}).payload
+          : store.professionalEntities.get(String(req.params.id));
         if (!entity) {
           return res.status(404).json({
             message: 'الجهة غير موجودة',
@@ -585,6 +573,7 @@ function createProfessionalEntityApi({
           });
         }
         return res.json({ entity: publicEntity(entity, { includePrivate: true }) });
+        } catch (err) { next(err); }
       },
     );
 
@@ -593,9 +582,12 @@ function createProfessionalEntityApi({
       '/professional-entities',
       auth,
       requireSessionUser,
-      (req, res) => {
+      async (req, res, next) => {
+        try {
         const ownerUserId = String(req.authUserId);
-        const existing = findByOwner(store, ownerUserId);
+        const existing = domainStore
+          ? findByOwner({ professionalEntities: await domainStore.readMap('professionalEntities') }, ownerUserId)
+          : findByOwner(store, ownerUserId);
         if (existing) {
           return res.status(409).json({
             message: 'يمكنك امتلاك جهة مهنية واحدة فقط في الإصدار الحالي',
@@ -627,7 +619,7 @@ function createProfessionalEntityApi({
             code: slugCheck.code || 'INVALID_SLUG',
           });
         }
-        if (findBySlug(store, slugCheck.value)) {
+        if (!domainStore && findBySlug(store, slugCheck.value)) {
           return res.status(409).json({
             message: 'المعرّف العام مستخدم مسبقاً',
             code: 'SLUG_CONFLICT',
@@ -704,11 +696,37 @@ function createProfessionalEntityApi({
           updatedAt: now,
           version: 1,
         };
-        store.professionalEntities.set(entityId, entity);
-        saveStore();
+        if (domainStore) {
+          const saved = await domainStore.withUnit(['professionalEntities'], (local) => {
+            const dup = [...local.professionalEntities.values()].find((row) => String(row.ownerUserId) === ownerUserId);
+            if (dup) return { duplicate: true };
+            const slugTaken = [...local.professionalEntities.values()].some((row) => normalizeSlug(row.publicSlug) === slugCheck.value);
+            if (slugTaken) return { slug: true };
+            local.professionalEntities.set(entityId, entity);
+            return { duplicate: false };
+          }, {
+            locks: [`entity-owner:${ownerUserId}`, `entity-slug:${slugCheck.value}`],
+            barrier: process.env.DOMAIN_FLUSH_WAIT === '1',
+          });
+          if (saved.duplicate) {
+            return res.status(409).json({ message: 'يمكنك امتلاك جهة مهنية واحدة فقط في الإصدار الحالي', code: 'ENTITY_LIMIT_REACHED' });
+          }
+          if (saved.slug) {
+            return res.status(409).json({ message: 'المعرّف العام مستخدم مسبقاً', code: 'SLUG_CONFLICT' });
+          }
+        } else {
+          store.professionalEntities.set(entityId, entity);
+          saveStore();
+        }
         return res.status(201).json({
           entity: publicEntity(entity, { includePrivate: true }),
         });
+        } catch (err) {
+          if (err && err.code === '23505') {
+            return res.status(409).json({ message: 'المعرّف العام مستخدم مسبقاً', code: 'SLUG_CONFLICT' });
+          }
+          next(err);
+        }
       },
     );
 
@@ -717,8 +735,11 @@ function createProfessionalEntityApi({
       '/professional-entities/me',
       auth,
       requireSessionUser,
-      (req, res) => {
-        const entity = findByOwner(store, req.authUserId);
+      async (req, res, next) => {
+        try {
+        const entity = domainStore
+          ? findByOwner({ professionalEntities: await domainStore.readMap('professionalEntities') }, req.authUserId)
+          : findByOwner(store, req.authUserId);
         if (!entity) {
           return res.status(404).json({
             message: 'لا توجد جهة مهنية لهذا الحساب',
@@ -849,11 +870,65 @@ function createProfessionalEntityApi({
           entity.publicLocation = locCheck.value;
         }
 
+        if (domainStore && process.env.DOMAIN_FLUSH_WAIT === '1' && process.env.DOMAIN_FLUSH_BARRIER) {
+          const fs = require('fs');
+          const file = process.env.DOMAIN_FLUSH_BARRIER;
+          fs.writeFileSync(file, 'waiting');
+          const started = Date.now();
+          const gate = new Int32Array(new SharedArrayBuffer(4));
+          while (!fs.existsSync(file) || !fs.readFileSync(file, 'utf8').includes('go')) {
+            if (Date.now() - started > 8000) break;
+            Atomics.wait(gate, 0, 0, 20);
+          }
+        }
+        if (domainStore) {
+          const saved = await domainStore.withUnit(['professionalEntities'], (local) => {
+            const current = local.professionalEntities.get(entity.id);
+            if (!current) return { missing: true };
+            if (String(current.ownerUserId) !== String(req.authUserId)) return { forbidden: true };
+            if (body.version != null && Number(body.version) !== Number(current.version || 1)) {
+              return { conflict: true, version: Number(current.version || 1) };
+            }
+            const next = { ...current, id: current.id, ownerUserId: current.ownerUserId, publicSlug: current.publicSlug };
+            if (Object.prototype.hasOwnProperty.call(body, 'displayName')) next.displayName = entity.displayName;
+            if (Object.prototype.hasOwnProperty.call(body, 'description')) next.description = entity.description;
+            if (Object.prototype.hasOwnProperty.call(body, 'entityType')) next.entityType = entity.entityType;
+            if (Object.prototype.hasOwnProperty.call(body, 'logoUrl')) {
+              next.logoUrl = entity.logoUrl;
+              next.logoAssetId = entity.logoAssetId;
+            }
+            if (Object.prototype.hasOwnProperty.call(body, 'coverUrl')) {
+              next.coverUrl = entity.coverUrl;
+              next.coverAssetId = entity.coverAssetId;
+            }
+            if (Object.prototype.hasOwnProperty.call(body, 'city')) next.city = entity.city;
+            if (Object.prototype.hasOwnProperty.call(body, 'contactPolicy')) next.contactPolicy = entity.contactPolicy;
+            if (Object.prototype.hasOwnProperty.call(body, 'publicationStatus')) next.publicationStatus = entity.publicationStatus;
+            if (Object.prototype.hasOwnProperty.call(body, 'publicLocation')) next.publicLocation = entity.publicLocation;
+            next.updatedAt = new Date().toISOString();
+            next.version = Number(current.version || 1) + 1;
+            local.professionalEntities.set(next.id, next);
+            return { entity: next };
+          }, {
+            locks: [`entity:${entity.id}`, `entity-owner:${req.authUserId}`],
+          });
+          if (saved.missing) return res.status(404).json({ message: 'لا توجد جهة مهنية لهذا الحساب', code: 'ENTITY_NOT_FOUND' });
+          if (saved.forbidden) return res.status(403).json({ message: 'لم تعد تملك هذه الجهة', code: 'ENTITY_FORBIDDEN' });
+          if (saved.conflict) {
+            return res.status(409).json({
+              message: 'تم تعديل الجهة من جهاز آخر — أعد التحميل ثم حاول مجدداً',
+              code: 'VERSION_CONFLICT',
+              currentVersion: saved.version,
+            });
+          }
+          return res.json({ entity: publicEntity(saved.entity, { includePrivate: true }) });
+        }
         entity.updatedAt = new Date().toISOString();
         entity.version = Number(entity.version || 1) + 1;
         store.professionalEntities.set(entity.id, entity);
         saveStore();
         return res.json({ entity: publicEntity(entity, { includePrivate: true }) });
+        } catch (err) { next(err); }
       },
     );
   }

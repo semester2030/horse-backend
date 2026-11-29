@@ -6,6 +6,8 @@ const { CAPABILITY } = require('./services/haraj_auctioneer_auth');
 
 const url =
   process.env.AUCTIONS_TEST_DATABASE_URL || process.env.AUCTIONS_DATABASE_URL;
+const runTag = `g6${process.pid.toString(36)}${Date.now().toString(36)}`;
+const ops = { a: `${runTag}-a`, b: `${runTag}-b`, c: `${runTag}-c` };
 
 function buildApp(registerAuctionAdminRoutes) {
   const express = require('express');
@@ -13,10 +15,10 @@ function buildApp(registerAuctionAdminRoutes) {
   app.use(express.json());
   const store = {
     users: new Map([
-      ['g6-op-a', { id: 'g6-op-a', email: 'a@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
-      ['g6-op-b', { id: 'g6-op-b', email: 'b@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
-      ['g6-op-c', { id: 'g6-op-c', email: 'c@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
-      ['g6-seller', { id: 'g6-seller', capabilities: [] }],
+      [ops.a, { id: ops.a, email: 'a@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
+      [ops.b, { id: ops.b, email: 'b@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
+      [ops.c, { id: ops.c, email: 'c@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
+      [`${runTag}-seller`, { id: `${runTag}-seller`, capabilities: [] }],
     ]),
   };
   function requireAdminAuth(req, res, next) {
@@ -81,6 +83,8 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
   let db;
   let server;
   let baseUrl;
+  let referenceRoomId;
+  let referencePolicyId;
 
   before(async () => {
     if (!url) return;
@@ -95,11 +99,155 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
     server = buildApp(registerAuctionAdminRoutes).listen(0);
     await new Promise((resolve) => server.on('listening', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
+    await cleanupScheduleFixtures();
+    await insertScheduleReference();
   });
 
+  async function cleanupScheduleFixtures() {
+    const client = await db.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      const actors = [ops.a, ops.b, ops.c];
+      const rooms = await client.query('SELECT id FROM haraj_rooms WHERE code LIKE $1', [`${runTag}-%`]);
+      const roomIds = rooms.rows.map((row) => row.id);
+      const policies = await client.query(
+        `SELECT id FROM haraj_room_schedule_policies
+         WHERE room_id = ANY($1::uuid[]) OR default_auctioneer_user_id = ANY($2::text[])`,
+        [roomIds, actors],
+      );
+      const policyIds = policies.rows.map((row) => row.id);
+      const roomSessions = await client.query(
+        `SELECT id, haraj_session_id FROM haraj_room_sessions
+         WHERE room_id = ANY($1::uuid[]) OR auctioneer_user_id = ANY($2::text[])`,
+        [roomIds, actors],
+      );
+      const roomSessionIds = roomSessions.rows.map((row) => row.id);
+      const linkedSessions = await client.query(
+        'SELECT id FROM haraj_sessions WHERE policy_id = ANY($1::uuid[])',
+        [policyIds],
+      );
+      const sessionIds = [...new Set([
+        ...roomSessions.rows.map((row) => row.haraj_session_id),
+        ...linkedSessions.rows.map((row) => row.id),
+      ].filter(Boolean))];
+      if (roomSessionIds.length) {
+        await client.query(
+          `UPDATE haraj_queue_entries SET carry_over_from_entry_id = NULL
+           WHERE room_session_id = ANY($1::uuid[])`,
+          [roomSessionIds],
+        );
+        await client.query('DELETE FROM haraj_queue_entries WHERE room_session_id = ANY($1::uuid[])', [roomSessionIds]);
+        await client.query('DELETE FROM haraj_room_sessions WHERE id = ANY($1::uuid[])', [roomSessionIds]);
+      }
+      if (roomIds.length || policyIds.length || sessionIds.length) {
+        await client.query(
+          `DELETE FROM haraj_schedule_overrides
+           WHERE room_id = ANY($1::uuid[]) OR policy_id = ANY($2::uuid[]) OR target_session_id = ANY($3::uuid[])`,
+          [roomIds, policyIds, sessionIds],
+        );
+      }
+      if (sessionIds.length) {
+        await client.query(
+          `DELETE FROM haraj_sessions s
+           WHERE s.id = ANY($1::uuid[])
+             AND NOT EXISTS (SELECT 1 FROM haraj_room_sessions rs WHERE rs.haraj_session_id = s.id)`,
+          [sessionIds],
+        );
+      }
+      if (policyIds.length) {
+        await client.query(
+          `UPDATE haraj_room_schedule_policies SET superseded_by_policy_id = NULL
+           WHERE superseded_by_policy_id = ANY($1::uuid[])`,
+          [policyIds],
+        );
+        await client.query('DELETE FROM haraj_room_schedule_policies WHERE id = ANY($1::uuid[])', [policyIds]);
+      }
+      if (roomIds.length) await client.query('DELETE FROM haraj_rooms WHERE id = ANY($1::uuid[])', [roomIds]);
+      const entityIds = [...roomIds, ...policyIds, ...roomSessionIds, ...sessionIds];
+      if (entityIds.length) {
+        await client.query('DELETE FROM haraj_audit_events WHERE entity_id = ANY($1::uuid[])', [entityIds]);
+      }
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function insertScheduleReference() {
+    const pool = db.getPool();
+    const room = await pool.query(
+      `INSERT INTO haraj_rooms (category_id, code, name_ar, name_en, status)
+       SELECT id, $1, 'مرجع', 'reference', 'idle' FROM haraj_categories WHERE code = 'horse'
+       RETURNING id`,
+      [`ref${runTag}`],
+    );
+    referenceRoomId = room.rows[0].id;
+    const policy = await pool.query(
+      `INSERT INTO haraj_room_schedule_policies (
+         room_id, recurrence, start_time_local, end_time_local, timezone,
+         effective_from, enabled, default_auctioneer_user_id, status, created_by_admin_id
+       ) VALUES ($1, 'daily', '01:00', '02:00', 'Asia/Riyadh', CURRENT_DATE, false, $2, 'disabled', 'ref-admin')
+       RETURNING id`,
+      [referenceRoomId, `ref${runTag}`],
+    );
+    referencePolicyId = policy.rows[0].id;
+  }
+
+  async function assertScheduleIsolation() {
+    const pool = db.getPool();
+    const rooms = await pool.query('SELECT count(*)::int AS n FROM haraj_rooms WHERE code LIKE $1', [`${runTag}-%`]);
+    assert.equal(rooms.rows[0].n, 0);
+    const policies = await pool.query(
+      'SELECT count(*)::int AS n FROM haraj_room_schedule_policies WHERE default_auctioneer_user_id = ANY($1::text[])',
+      [[ops.a, ops.b, ops.c]],
+    );
+    assert.equal(policies.rows[0].n, 0);
+    const keptRoom = await pool.query('SELECT id FROM haraj_rooms WHERE id = $1', [referenceRoomId]);
+    assert.equal(keptRoom.rowCount, 1);
+    const keptPolicy = await pool.query('SELECT id FROM haraj_room_schedule_policies WHERE id = $1', [referencePolicyId]);
+    assert.equal(keptPolicy.rowCount, 1);
+  }
+
+  async function deleteScheduleReference() {
+    const pool = db.getPool();
+    await pool.query('DELETE FROM haraj_room_schedule_policies WHERE id = $1', [referencePolicyId]);
+    await pool.query('DELETE FROM haraj_rooms WHERE id = $1', [referenceRoomId]);
+  }
+
   after(async () => {
-    if (server) await new Promise((resolve) => server.close());
-    if (db) await db.closePool();
+    const errors = [];
+    try {
+      if (db) {
+        await cleanupScheduleFixtures();
+        await assertScheduleIsolation();
+      }
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (db && referenceRoomId) await deleteScheduleReference();
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (server) {
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+      }
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (db) await db.closePool();
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length) process.exitCode = 1;
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, errors.map((err) => err.message).join(' | '));
   });
 
   it('rejects unauthenticated and non-admin scheduler/policy access', async (t) => {
@@ -131,7 +279,7 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
       const created = await httpJson(baseUrl, '/admin/v2/haraj/rooms', {
         method: 'POST',
         token: 'admin',
-        body: { category, code: `g6-${category}-${stamp}`, nameAr: `${name} G6` },
+        body: { category, code: `${runTag}-${category}`, nameAr: `${name} G6` },
       });
       assert.equal(created.status, 201, created.json?.message);
       rooms[category] = created.json.room;
@@ -148,7 +296,7 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
         timezone: 'Asia/Riyadh',
         effectiveFrom: from,
         effectiveUntil: until,
-        defaultAuctioneerUserId: 'g6-op-a',
+        defaultAuctioneerUserId: ops.a,
         createdBy: 'not-admin',
       },
     });
@@ -164,7 +312,7 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
         endTimeLocal: '20:00',
         timezone: 'Not/AZone',
         effectiveFrom: from,
-        defaultAuctioneerUserId: 'g6-op-a',
+        defaultAuctioneerUserId: ops.a,
       },
     });
     assert.equal(badTz.status, 400);
@@ -181,7 +329,7 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
         timezone: 'Asia/Riyadh',
         effectiveFrom: from,
         effectiveUntil: until,
-        defaultAuctioneerUserId: 'g6-op-a',
+        defaultAuctioneerUserId: ops.a,
         auctioneerAssignmentRule: 'fixed_user',
       },
     });
@@ -198,7 +346,7 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
         timezone: 'Asia/Riyadh',
         effectiveFrom: from,
         effectiveUntil: until,
-        defaultAuctioneerUserId: 'g6-op-b',
+        defaultAuctioneerUserId: ops.b,
       },
     });
     assert.equal(camel.status, 201, camel.json?.message);
@@ -214,7 +362,7 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
         timezone: 'Asia/Riyadh',
         effectiveFrom: from,
         effectiveUntil: until,
-        defaultAuctioneerUserId: 'g6-op-c',
+        defaultAuctioneerUserId: ops.c,
       },
     });
     assert.equal(falcon.status, 201, falcon.json?.message);
@@ -341,5 +489,11 @@ describe('G6 scheduling HTTP', { concurrency: 1 }, () => {
       httpJson(baseUrl, '/admin/v2/haraj/schedule/run', { method: 'POST', token: 'admin', body: { horizonDays: 7 } }),
     ]);
     assert.ok(concurrent.every((r) => r.status === 200));
+  });
+
+  it('removes only this run and keeps the reference rows', async (t) => {
+    if (!url) return t.skip('no DB');
+    await cleanupScheduleFixtures();
+    await assertScheduleIsolation();
   });
 });

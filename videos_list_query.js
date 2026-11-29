@@ -24,28 +24,20 @@ function filterVideosByOwner(list, ownerId) {
  * When limit is absent/invalid, returns the full list (legacy behaviour).
  */
 function paginateList(list, { limit, offset } = {}) {
-  const total = Array.isArray(list) ? list.length : 0;
-  const offRaw = offset != null ? parseInt(offset, 10) : 0;
-  const off = Number.isFinite(offRaw) && offRaw > 0 ? offRaw : 0;
-  const limRaw = limit != null ? parseInt(limit, 10) : NaN;
-  if (!Number.isFinite(limRaw) || limRaw <= 0) {
+  const { interpretListLimit, interpretListOffset, applyListWindow } = require('./src/shared/input_limits');
+  const limitInfo = interpretListLimit(limit);
+  const offsetInfo = interpretListOffset(offset);
+  if (limitInfo.kind === 'invalid' || offsetInfo.kind === 'invalid') {
     return {
-      items: list,
-      total,
+      items: [],
+      total: Array.isArray(list) ? list.length : 0,
       offset: 0,
       limit: null,
       hasMore: false,
+      invalid: true,
     };
   }
-  const lim = Math.min(limRaw, 100);
-  const items = list.slice(off, off + lim);
-  return {
-    items,
-    total,
-    offset: off,
-    limit: lim,
-    hasMore: off + items.length < total,
-  };
+  return applyListWindow(list, limitInfo, offsetInfo);
 }
 
 module.exports = {

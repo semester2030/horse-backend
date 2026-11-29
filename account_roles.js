@@ -273,7 +273,7 @@ function assertListingCreate(user, species) {
 function publicUser(user) {
   if (!user) return null;
   const u = migrateLegacyUser({ ...user });
-  const { password, ...rest } = u;
+  const { password, passwordHash, passwordSalt, ...rest } = u;
   return rest;
 }
 

@@ -37,7 +37,7 @@ const FORBIDDEN = Object.freeze({
 });
 
 async function getOverview(client) {
-  const [sessions, rooms, queue, reviews, inspections, after, bidders, analytics] = await Promise.all([
+  const [sessions, rooms, queue, reviews, inspections, after, analytics] = await Promise.all([
     client.query(
       `SELECT s.id, c.code AS category_code, s.status, s.timezone, s.scheduled_start_at, s.scheduled_end_at
        FROM haraj_sessions s
@@ -78,22 +78,28 @@ async function getOverview(client) {
        WHERE status IN ('eligible','listed')
        GROUP BY mode, status`,
     ),
-    client.query(
+    harajHistory.getAnalytics(client, {}, { role: 'admin', actorUserId: 'command-center' }),
+  ]);
+  let bidders = { rows: [{ suspended_bidders: 0, pending_bidders: 0 }] };
+  await client.query('SAVEPOINT command_center_bidders');
+  try {
+    bidders = await client.query(
       `SELECT
          COUNT(*) FILTER (WHERE eligibility_status = 'suspended')::int AS suspended_bidders,
          COUNT(*) FILTER (WHERE eligibility_status IN ('pending','not_verified'))::int AS pending_bidders
        FROM haraj_bidder_profiles`,
-    ).catch((err) => {
-      try {
-        require('./haraj_observability').logStructured('error', 'command_center.bidders_degraded', {
-          taxonomy: 'DATABASE_FAILURE',
-          code: err.code || null,
-        });
-      } catch { /* obs must not break overview */ }
-      return { rows: [{ suspended_bidders: 0, pending_bidders: 0 }] };
-    }),
-    harajHistory.getAnalytics(client, {}, { role: 'admin', actorUserId: 'command-center' }),
-  ]);
+    );
+    await client.query('RELEASE SAVEPOINT command_center_bidders');
+  } catch (err) {
+    await client.query('ROLLBACK TO SAVEPOINT command_center_bidders');
+    if (err.code !== '42P01' && err.code !== '42703') throw err;
+    try {
+      require('./haraj_observability').logStructured('error', 'command_center.bidders_degraded', {
+        taxonomy: 'DATABASE_FAILURE',
+        code: err.code || null,
+      });
+    } catch { /* observability must not break the overview */ }
+  }
 
   const warnings = [];
   if (Number(reviews.rows[0]?.pending_reviews || 0) > 0) {

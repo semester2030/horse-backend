@@ -2,9 +2,9 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const availability = require('./availability_engine');
-const matching = require('./matching_engine');
-const tr = require('./transport_requests');
+const availability = require('./src/modules/transport/availability_engine');
+const matching = require('./src/modules/transport/matching_engine');
+const tr = require('./src/modules/transport/transport_requests');
 
 function emptyStore() {
   return {

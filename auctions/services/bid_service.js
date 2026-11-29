@@ -9,6 +9,7 @@ const {
 const { appendEvent, mapAuctionRow, money } = require('./auction_service');
 const { acquireAuctionLock } = require('../domain/locking');
 const { isFrozen } = require('../domain/states');
+const { parseBidAmount } = require('../domain/bid_amount');
 
 function mapBidRow(row) {
   if (!row) return null;
@@ -42,6 +43,14 @@ async function placeBid(client, {
     throw err;
   }
 
+  const bidAmount = parseBidAmount(amount);
+  if (bidAmount == null) {
+    const err = new Error('Bid amount must be positive, have at most two decimal places, and not exceed 999999999999.99');
+    err.code = 'BID_AMOUNT_INVALID';
+    err.status = 400;
+    throw err;
+  }
+
   await acquireAuctionLock(client, auctionId);
 
   const existing = await client.query(
@@ -49,6 +58,13 @@ async function placeBid(client, {
     [auctionId, key],
   );
   if (existing.rows[0]) {
+    const previous = existing.rows[0];
+    if (String(previous.bidder_user_id) !== String(bidderUserId) || Number(previous.amount) !== bidAmount) {
+      const err = new Error('Idempotency key does not match the original bidder and amount');
+      err.code = 'BID_IDEMPOTENCY_CONFLICT';
+      err.status = 409;
+      throw err;
+    }
     return { bid: mapBidRow(existing.rows[0]), replay: true };
   }
 
@@ -96,7 +112,6 @@ async function placeBid(client, {
     throw err;
   }
 
-  const bidAmount = money(amount);
   const minRequired = money(Number(auction.current_price) + Number(auction.minimum_increment));
   if (bidAmount < minRequired) {
     const err = new Error(`Bid must be >= ${minRequired}`);

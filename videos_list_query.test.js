@@ -80,6 +80,13 @@ test('paginateList legacy: no limit returns full array', () => {
   assert.equal(page.hasMore, false);
 });
 
+test('paginateList rejects scientific notation instead of returning the full list', () => {
+  const list = Array.from({ length: 10 }, (_, i) => offer(`i-${i}`, 'u'));
+  const page = paginateList(list, { limit: '1e6' });
+  assert.equal(page.invalid, true);
+  assert.equal(page.items.length, 0);
+});
+
 test('paginateList caps limit at 100', () => {
   const list = Array.from({ length: 150 }, (_, i) => offer(`i-${i}`, 'u'));
   const page = paginateList(list, { limit: 500, offset: 0 });

@@ -2,7 +2,7 @@
 
 const { describe, it, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
-const tracking = require('./tracking_engine');
+const tracking = require('./src/modules/tracking/tracking_engine');
 const { createWsHub } = require('./ws_hub');
 
 function emptyStore() {

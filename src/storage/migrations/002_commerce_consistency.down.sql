@@ -1,0 +1,3 @@
+DROP TABLE IF EXISTS commerce_outbox;
+ALTER TABLE IF EXISTS commerce_carts DROP COLUMN IF EXISTS version;
+ALTER TABLE IF EXISTS commerce_orders DROP COLUMN IF EXISTS version;

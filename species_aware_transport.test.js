@@ -5,7 +5,7 @@
  */
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const matching = require('./matching_engine');
+const matching = require('./src/modules/transport/matching_engine');
 
 function emptyStore() {
   return {

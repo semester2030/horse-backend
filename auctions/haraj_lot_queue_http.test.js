@@ -6,21 +6,29 @@ const { CAPABILITY } = require('./services/haraj_auctioneer_auth');
 
 const url =
   process.env.AUCTIONS_TEST_DATABASE_URL || process.env.AUCTIONS_DATABASE_URL;
+const runTag = `g7${process.pid.toString(36)}${Date.now().toString(36)}`;
+const actors = {
+  seller: `${runTag}-seller`,
+  bidder: `${runTag}-bidder`,
+  auctioneer: `${runTag}-auctioneer`,
+  op: `${runTag}-op`,
+  op2: `${runTag}-op2`,
+};
 
 function buildApp(registerAuctionRoutes, registerAuctionAdminRoutes) {
   const accessTokens = new Map([
-    ['tok-seller', { userId: 'g7-seller' }],
-    ['tok-bidder', { userId: 'g7-bidder' }],
-    ['tok-op', { userId: 'g7-auctioneer' }],
+    ['tok-seller', { userId: actors.seller }],
+    ['tok-bidder', { userId: actors.bidder }],
+    ['tok-op', { userId: actors.auctioneer }],
   ]);
   const store = {
     accessTokens,
     users: new Map([
-      ['g7-seller', { id: 'g7-seller', name: 'Seller', capabilities: [] }],
-      ['g7-bidder', { id: 'g7-bidder', name: 'Bidder', capabilities: [] }],
-      ['g7-auctioneer', { id: 'g7-auctioneer', name: 'Op', capabilities: [CAPABILITY] }],
-      ['g7-op', { id: 'g7-op', email: 'op@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
-      ['g7-op-2', { id: 'g7-op-2', email: 'op2@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
+      [actors.seller, { id: actors.seller, name: 'Seller', capabilities: [] }],
+      [actors.bidder, { id: actors.bidder, name: 'Bidder', capabilities: [] }],
+      [actors.auctioneer, { id: actors.auctioneer, name: 'Op', capabilities: [CAPABILITY] }],
+      [actors.op, { id: actors.op, email: 'op@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
+      [actors.op2, { id: actors.op2, email: 'op2@nomas.auctioneer.staging', capabilities: [CAPABILITY] }],
     ]),
     horses: new Map(),
     videos: new Map(),
@@ -95,6 +103,7 @@ function lotPayload(species = 'horse', title = 'G7 Lot') {
     startAt: start.toISOString(),
     endAt: new Date(start.getTime() + 3600000).toISOString(),
     location: { city: 'الرياض', lat: 24.7136, lng: 46.6753 },
+    inspection: { available: true, windows: 'بعد العصر' },
     mediaVideoHlsUrl: 'https://videodelivery.net/g7/manifest/video.m3u8',
     mediaVideoCloudflareId: 'g7-ph',
   };
@@ -113,6 +122,8 @@ describe('G7 lot queue HTTP', { concurrency: 1 }, () => {
   let db;
   let server;
   let baseUrl;
+  let referenceRoomId;
+  let referenceAuctionId;
 
   before(async () => {
     if (!url) return;
@@ -128,11 +139,178 @@ describe('G7 lot queue HTTP', { concurrency: 1 }, () => {
     server = buildApp(registerAuctionRoutes, registerAuctionAdminRoutes).listen(0);
     await new Promise((resolve) => server.on('listening', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
+    await cleanupQueueFixtures();
+    await insertQueueReference();
   });
 
+  async function deleteAuctionIds(client, auctionIds) {
+    if (!auctionIds.length) return;
+    await client.query(
+      `DELETE FROM haraj_settlements WHERE provisional_award_id IN (
+         SELECT id FROM haraj_provisional_awards WHERE auction_id = ANY($1::uuid[])
+       )`,
+      [auctionIds],
+    );
+    await client.query('DELETE FROM haraj_inspections WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM haraj_provisional_awards WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM haraj_after_listings WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM auction_disputes WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM auction_risk_signals WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM auction_view_sessions WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM auction_ws_events WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM host_bookings WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM audio_sessions WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query(
+      'UPDATE haraj_queue_entries SET carry_over_from_entry_id = NULL WHERE auction_id = ANY($1::uuid[])',
+      [auctionIds],
+    );
+    await client.query('DELETE FROM haraj_queue_entries WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query(
+      'UPDATE haraj_room_sessions SET active_lot_id = NULL WHERE active_lot_id = ANY($1::uuid[])',
+      [auctionIds],
+    );
+    await client.query('DELETE FROM auction_events WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM bids WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+    const lots = await client.query('SELECT lot_id FROM auctions WHERE id = ANY($1::uuid[])', [auctionIds]);
+    await client.query('DELETE FROM auctions WHERE id = ANY($1::uuid[])', [auctionIds]);
+    const lotIds = lots.rows.map((row) => row.lot_id).filter(Boolean);
+    if (lotIds.length) {
+      await client.query(
+        `DELETE FROM auction_lots WHERE id = ANY($1::uuid[])
+         AND NOT EXISTS (SELECT 1 FROM auctions a WHERE a.lot_id = auction_lots.id)`,
+        [lotIds],
+      );
+    }
+  }
+
+  async function cleanupQueueFixtures() {
+    const client = await db.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      const operators = [actors.op, actors.op2];
+      const rooms = await client.query('SELECT id FROM haraj_rooms WHERE code LIKE $1', [`${runTag}-%`]);
+      const roomIds = rooms.rows.map((row) => row.id);
+      const roomSessions = await client.query(
+        `SELECT id, haraj_session_id FROM haraj_room_sessions
+         WHERE room_id = ANY($1::uuid[]) OR auctioneer_user_id = ANY($2::text[])`,
+        [roomIds, operators],
+      );
+      const roomSessionIds = roomSessions.rows.map((row) => row.id);
+      const sessionIds = [...new Set(roomSessions.rows.map((row) => row.haraj_session_id).filter(Boolean))];
+      const auctions = await client.query('SELECT id FROM auctions WHERE owner_user_id = $1', [actors.seller]);
+      const auctionIds = auctions.rows.map((row) => row.id);
+      if (roomSessionIds.length) {
+        await client.query(
+          'UPDATE haraj_queue_entries SET carry_over_from_entry_id = NULL WHERE room_session_id = ANY($1::uuid[])',
+          [roomSessionIds],
+        );
+        await client.query('DELETE FROM haraj_queue_entries WHERE room_session_id = ANY($1::uuid[])', [roomSessionIds]);
+      }
+      await deleteAuctionIds(client, auctionIds);
+      if (roomSessionIds.length) {
+        await client.query('DELETE FROM haraj_room_sessions WHERE id = ANY($1::uuid[])', [roomSessionIds]);
+      }
+      if (sessionIds.length) {
+        await client.query(
+          `DELETE FROM haraj_sessions s
+           WHERE s.id = ANY($1::uuid[])
+             AND NOT EXISTS (SELECT 1 FROM haraj_room_sessions rs WHERE rs.haraj_session_id = s.id)`,
+          [sessionIds],
+        );
+      }
+      if (roomIds.length) await client.query('DELETE FROM haraj_rooms WHERE id = ANY($1::uuid[])', [roomIds]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async function insertQueueReference() {
+    const pool = db.getPool();
+    const room = await pool.query(
+      `INSERT INTO haraj_rooms (category_id, code, name_ar, name_en, status)
+       SELECT id, $1, 'مرجع', 'reference', 'idle' FROM haraj_categories WHERE code = 'horse'
+       RETURNING id`,
+      [`ref${runTag}`],
+    );
+    referenceRoomId = room.rows[0].id;
+    const auctionService = require('./services/auction_service');
+    const auction = await db.withTransaction((client) => auctionService.createAuctionDraft(client, {
+      listingId: `ref-${runTag}`,
+      videoId: `refv-${runTag}`,
+      species: 'horse',
+      ownerUserId: `ref${runTag}`,
+      createdByUserId: `ref${runTag}`,
+      startingPrice: 1000,
+      minimumIncrement: 100,
+      startAt: new Date(Date.now() + 86400000).toISOString(),
+      endAt: new Date(Date.now() + 2 * 86400000).toISOString(),
+      requiresHost: false,
+    }));
+    referenceAuctionId = auction.id;
+  }
+
+  async function assertQueueIsolation() {
+    const pool = db.getPool();
+    const rooms = await pool.query('SELECT count(*)::int AS n FROM haraj_rooms WHERE code LIKE $1', [`${runTag}-%`]);
+    assert.equal(rooms.rows[0].n, 0);
+    const auctions = await pool.query('SELECT count(*)::int AS n FROM auctions WHERE owner_user_id = $1', [actors.seller]);
+    assert.equal(auctions.rows[0].n, 0);
+    const keptRoom = await pool.query('SELECT id FROM haraj_rooms WHERE id = $1', [referenceRoomId]);
+    assert.equal(keptRoom.rowCount, 1);
+    const keptAuction = await pool.query('SELECT id FROM auctions WHERE id = $1', [referenceAuctionId]);
+    assert.equal(keptAuction.rowCount, 1);
+  }
+
+  async function deleteQueueReference() {
+    const client = await db.getPool().connect();
+    try {
+      await client.query('BEGIN');
+      await deleteAuctionIds(client, [referenceAuctionId]);
+      await client.query('DELETE FROM haraj_rooms WHERE id = $1', [referenceRoomId]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   after(async () => {
-    if (server) await new Promise((resolve) => server.close(resolve));
-    if (db) await db.closePool();
+    const errors = [];
+    try {
+      if (db) {
+        await cleanupQueueFixtures();
+        await assertQueueIsolation();
+      }
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (db && referenceRoomId) await deleteQueueReference();
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (server) {
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+      }
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (db) await db.closePool();
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length) process.exitCode = 1;
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, errors.map((err) => err.message).join(' | '));
   });
 
   async function approvedLot(species = 'horse') {
@@ -155,21 +333,25 @@ describe('G7 lot queue HTTP', { concurrency: 1 }, () => {
     return { id, accept };
   }
 
+  let occurrenceSeq = 0;
+
   async function occurrence(category = 'horse', hours = 36) {
-    const stamp = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+    const stamp = `${Date.now()}-${occurrenceSeq}`;
+    const slot = hours + occurrenceSeq * 12;
+    occurrenceSeq += 1;
     const session = await httpJson(baseUrl, '/admin/v2/haraj/sessions', {
       method: 'POST',
       token: 'admin',
-      body: { category, ...windowFor(hours) },
+      body: { category, ...windowFor(slot) },
     });
     const attach = await httpJson(baseUrl, `/admin/v2/haraj/sessions/${session.json.session.id}/rooms`, {
       method: 'POST',
       token: 'admin',
       body: {
         category,
-        code: `g7-${category}-${stamp}`,
+        code: `${runTag}-${category}-${stamp}`,
         nameAr: `غرفة ${category}`,
-        auctioneerUserId: hours > 40 ? 'g7-op-2' : 'g7-op',
+        auctioneerUserId: hours > 40 ? actors.op2 : actors.op,
       },
     });
     return {
@@ -379,15 +561,25 @@ describe('G7 lot queue HTTP', { concurrency: 1 }, () => {
 
   it('forbids queue edits once the room occurrence is no longer idle', async (t) => {
     if (!url) return t.skip('no DB');
-    const occ = await occurrence('horse', 84);
+    const occ = await occurrence('horse', 36);
     const lot = await approvedLot('horse');
     await db.getPool().query(`UPDATE haraj_room_sessions SET status = 'pre_live' WHERE id = $1`, [occ.roomSessionId]);
-    const assign = await httpJson(baseUrl, `/admin/v2/haraj/room-sessions/${occ.roomSessionId}/queue`, {
-      method: 'POST',
-      token: 'admin',
-      body: { auctionId: lot.id },
-    });
-    assert.equal(assign.status, 409);
-    assert.equal(assign.json.code, 'HARAJ_QUEUE_IMMUTABLE');
+    try {
+      const assign = await httpJson(baseUrl, `/admin/v2/haraj/room-sessions/${occ.roomSessionId}/queue`, {
+        method: 'POST',
+        token: 'admin',
+        body: { auctionId: lot.id },
+      });
+      assert.equal(assign.status, 409);
+      assert.equal(assign.json.code, 'HARAJ_QUEUE_IMMUTABLE');
+    } finally {
+      await db.getPool().query(`UPDATE haraj_room_sessions SET status = 'idle' WHERE id = $1 AND status = 'pre_live'`, [occ.roomSessionId]);
+    }
+  });
+
+  it('removes only this run and keeps the reference rows', async (t) => {
+    if (!url) return t.skip('no DB');
+    await cleanupQueueFixtures();
+    await assertQueueIsolation();
   });
 });

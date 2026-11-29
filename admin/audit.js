@@ -4,12 +4,10 @@
 
 const MAX_AUDIT = 25000;
 
-function logAudit(ctx, entry) {
-  if (!Array.isArray(ctx.store.auditEvents)) {
-    ctx.store.auditEvents = [];
-  }
+function stageAudit(ctx, entry) {
+  if (!Array.isArray(ctx.store.auditEvents)) ctx.store.auditEvents = [];
   const event = {
-    id: ctx.id(),
+    id: entry.id || ctx.id(),
     at: new Date().toISOString(),
     actorType: entry.actorType || 'admin',
     actorId: entry.actorId || '',
@@ -21,8 +19,26 @@ function logAudit(ctx, entry) {
     meta: entry.meta || {},
   };
   ctx.store.auditEvents.unshift(event);
-  if (ctx.store.auditEvents.length > MAX_AUDIT) {
-    ctx.store.auditEvents.length = MAX_AUDIT;
+  if (ctx.store.auditEvents.length > MAX_AUDIT) ctx.store.auditEvents.length = MAX_AUDIT;
+  return event;
+}
+
+function logAudit(ctx, entry) {
+  const event = stageAudit(ctx, entry);
+  if (ctx.domainStore) {
+    return ctx.domainStore.withUnit(['auditEvents'], (local) => {
+      if (!Array.isArray(local.auditEvents)) local.auditEvents = [];
+      local.auditEvents.unshift(event);
+    }, { lock: `audit:${event.id}` }).then(() => event);
+  }
+  if (entry.deferPersist) return event;
+  if (entry.durable) {
+    try {
+      ctx.saveStore();
+    } catch (err) {
+      console.error('[audit] تعذر عكس سجل التدقيق على JSON بعد حفظه', err && err.message);
+    }
+    return event;
   }
   ctx.saveStore();
   return event;
@@ -59,4 +75,4 @@ function filterAudit(events, query) {
   return list;
 }
 
-module.exports = { logAudit, filterAudit, MAX_AUDIT };
+module.exports = { logAudit, stageAudit, filterAudit, MAX_AUDIT };

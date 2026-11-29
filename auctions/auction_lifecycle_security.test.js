@@ -7,17 +7,20 @@ const { recordAuctionApproval } = require('./services/approval_flow');
 
 const url =
   process.env.AUCTIONS_TEST_DATABASE_URL || process.env.AUCTIONS_DATABASE_URL;
+const runTag = `sec${process.pid.toString(36)}${Date.now().toString(36)}`;
+const ownerUser = `${runTag}-owner`;
+const attackerUser = `${runTag}-attacker`;
 
 function buildLifecycleTestApp(registerAuctionRoutes) {
   const accessTokens = new Map([
-    ['tok-owner', { userId: 'sec-owner' }],
-    ['tok-attacker', { userId: 'sec-attacker' }],
+    ['tok-owner', { userId: ownerUser }],
+    ['tok-attacker', { userId: attackerUser }],
   ]);
   const store = {
     accessTokens,
     users: new Map([
-      ['sec-owner', { id: 'sec-owner', name: 'Owner' }],
-      ['sec-attacker', { id: 'sec-attacker', name: 'Attacker' }],
+      [ownerUser, { id: ownerUser, name: 'Owner' }],
+      [attackerUser, { id: attackerUser, name: 'Attacker' }],
     ]),
     horses: new Map(),
     videos: new Map(),
@@ -80,6 +83,8 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
   let auctionService;
   let server;
   let baseUrl;
+  const createdIds = [];
+  let referenceAuctionId;
 
   before(async () => {
     if (!url) return;
@@ -98,25 +103,112 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
     server = app.listen(0);
     await new Promise((resolve) => server.on('listening', resolve));
     baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const reference = await db.withTransaction((client) => auctionService.createAuctionDraft(client, {
+      listingId: `ref-${runTag}`,
+      videoId: `refv-${runTag}`,
+      species: 'horse',
+      ownerUserId: `ref${runTag}`,
+      createdByUserId: `ref${runTag}`,
+      startingPrice: 1000,
+      minimumIncrement: 100,
+      startAt: new Date(Date.now() + 86400000).toISOString(),
+      endAt: new Date(Date.now() + 2 * 86400000).toISOString(),
+      requiresHost: false,
+    }));
+    referenceAuctionId = reference.id;
   });
 
-  after(async () => {
-    if (server) await new Promise((resolve) => server.close(resolve));
-    if (db) await db.closePool();
-  });
-
-  async function wipe(client) {
-    await client.query('DELETE FROM auction_events');
-    await client.query('DELETE FROM bids');
-    await client.query('DELETE FROM auctions');
-    await client.query('DELETE FROM auction_lots');
+  async function deleteAuctionIds(auctionIds) {
+    if (!auctionIds.length) return;
+    await db.withTransaction(async (client) => {
+      await client.query(
+        `DELETE FROM haraj_settlements WHERE provisional_award_id IN (
+           SELECT id FROM haraj_provisional_awards WHERE auction_id = ANY($1::uuid[])
+         )`,
+        [auctionIds],
+      );
+      await client.query('DELETE FROM haraj_inspections WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM haraj_provisional_awards WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM haraj_after_listings WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM auction_disputes WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM auction_risk_signals WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM auction_view_sessions WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM auction_ws_events WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM host_bookings WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM audio_sessions WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query(
+        'UPDATE haraj_queue_entries SET carry_over_from_entry_id = NULL WHERE auction_id = ANY($1::uuid[])',
+        [auctionIds],
+      );
+      await client.query('DELETE FROM haraj_queue_entries WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query(
+        'UPDATE haraj_room_sessions SET active_lot_id = NULL WHERE active_lot_id = ANY($1::uuid[])',
+        [auctionIds],
+      );
+      await client.query('DELETE FROM auction_events WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM bids WHERE auction_id = ANY($1::uuid[])', [auctionIds]);
+      const lots = await client.query('SELECT lot_id FROM auctions WHERE id = ANY($1::uuid[])', [auctionIds]);
+      await client.query('DELETE FROM auctions WHERE id = ANY($1::uuid[])', [auctionIds]);
+      const lotIds = lots.rows.map((row) => row.lot_id).filter(Boolean);
+      if (lotIds.length) {
+        await client.query(
+          `DELETE FROM auction_lots WHERE id = ANY($1::uuid[])
+           AND NOT EXISTS (SELECT 1 FROM auctions a WHERE a.lot_id = auction_lots.id)`,
+          [lotIds],
+        );
+      }
+    });
   }
 
-  async function seedDraft(ownerId = 'sec-owner') {
+  after(async () => {
+    const errors = [];
+    try {
+      if (db) {
+        await deleteAuctionIds(createdIds);
+        if (createdIds.length) {
+          const left = await db.getPool().query('SELECT count(*)::int AS n FROM auctions WHERE id = ANY($1::uuid[])', [createdIds]);
+          assert.equal(left.rows[0].n, 0);
+        }
+        if (referenceAuctionId) {
+          const kept = await db.getPool().query('SELECT id FROM auctions WHERE id = $1', [referenceAuctionId]);
+          assert.equal(kept.rowCount, 1);
+        }
+      }
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (db && referenceAuctionId) await deleteAuctionIds([referenceAuctionId]);
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (server) {
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+        await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+      }
+    } catch (err) {
+      errors.push(err);
+    }
+    try {
+      if (db) await db.closePool();
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length) process.exitCode = 1;
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, errors.map((err) => err.message).join(' | '));
+  });
+
+  function remember(auction) {
+    if (auction && auction.id) createdIds.push(auction.id);
+    return auction;
+  }
+
+  async function seedDraft(ownerId = ownerUser) {
     const now = Date.now();
     return db.withTransaction(async (client) => {
-      await wipe(client);
-      return auctionService.createAuctionDraft(client, {
+      return remember(await auctionService.createAuctionDraft(client, {
         listingId: `L-sec-${now}`,
         videoId: `V-sec-${now}`,
         species: 'horse',
@@ -127,15 +219,14 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
         startAt: new Date(now + 3600000).toISOString(),
         endAt: new Date(now + 7200000).toISOString(),
         requiresHost: false,
-      });
+      }));
     });
   }
 
-  async function seedScheduled(ownerId = 'sec-owner', { startOffsetMs = -60000 } = {}) {
+  async function seedScheduled(ownerId = ownerUser, { startOffsetMs = -60000 } = {}) {
     const now = Date.now();
     return db.withTransaction(async (client) => {
-      await wipe(client);
-      const auction = await auctionService.createAuctionDraft(client, {
+      const auction = remember(await auctionService.createAuctionDraft(client, {
         listingId: `L-sch-${now}`,
         videoId: `V-sch-${now}`,
         species: 'horse',
@@ -146,7 +237,7 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
         startAt: new Date(now + startOffsetMs).toISOString(),
         endAt: new Date(now + 7200000).toISOString(),
         requiresHost: false,
-      });
+      }));
       await auctionService.transitionAuction(client, auction.id, 'review', {
         actorUserId: ownerId,
       });
@@ -169,7 +260,7 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
 
   it('NORMAL USER + OTHER AUCTION submit-review → DENIED 403', async (t) => {
     if (!url) return t.skip('no DB');
-    const auction = await seedDraft('sec-owner');
+    const auction = await seedDraft(ownerUser);
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/submit-review`, {
       method: 'POST',
       token: 'tok-attacker',
@@ -180,7 +271,7 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
 
   it('OWNER + OWN AUCTION submit-review → ALLOWED', async (t) => {
     if (!url) return t.skip('no DB');
-    const auction = await seedDraft('sec-owner');
+    const auction = await seedDraft(ownerUser);
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/submit-review`, {
       method: 'POST',
       token: 'tok-owner',
@@ -192,11 +283,11 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
   it('developer bypass does not apply when attacker submits for developer-owned auction', async (t) => {
     if (!url) return t.skip('no DB');
     const prev = process.env.AUCTION_DEVELOPER_USER_ID;
-    process.env.AUCTION_DEVELOPER_USER_ID = 'sec-owner';
+    process.env.AUCTION_DEVELOPER_USER_ID = ownerUser;
     try {
       delete require.cache[require.resolve('./dev_testing')];
       delete require.cache[require.resolve('./routes')];
-      const auction = await seedDraft('sec-owner');
+      const auction = await seedDraft(ownerUser);
       const res = await httpJson(baseUrl, `/auctions/${auction.id}/submit-review`, {
         method: 'POST',
         token: 'tok-attacker',
@@ -210,7 +301,7 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
 
   it('NORMAL USER + OTHER AUCTION schedule → DENIED 403', async (t) => {
     if (!url) return t.skip('no DB');
-    const auction = await seedScheduled('sec-owner');
+    const auction = await seedScheduled(ownerUser);
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/schedule`, {
       method: 'POST',
       token: 'tok-attacker',
@@ -221,7 +312,7 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
 
   it('EARLY GO-LIVE before start_at → DENIED 409', async (t) => {
     if (!url) return t.skip('no DB');
-    const auction = await seedScheduled('sec-owner', { startOffsetMs: 3600000 });
+    const auction = await seedScheduled(ownerUser, { startOffsetMs: 3600000 });
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/go-live`, {
       method: 'POST',
       token: 'tok-owner',
@@ -232,7 +323,7 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
 
   it('NORMAL USER + OTHER AUCTION go-live → DENIED 403', async (t) => {
     if (!url) return t.skip('no DB');
-    const auction = await seedScheduled('sec-owner', { startOffsetMs: -60000 });
+    const auction = await seedScheduled(ownerUser, { startOffsetMs: -60000 });
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/go-live`, {
       method: 'POST',
       token: 'tok-attacker',
@@ -243,7 +334,7 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
 
   it('OWNER + scheduled + past start_at go-live → ALLOWED', async (t) => {
     if (!url) return t.skip('no DB');
-    const auction = await seedScheduled('sec-owner', { startOffsetMs: -60000 });
+    const auction = await seedScheduled(ownerUser, { startOffsetMs: -60000 });
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/go-live`, {
       method: 'POST',
       token: 'tok-owner',
@@ -256,22 +347,21 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
     if (!url) return t.skip('no DB');
     const now = Date.now();
     const auction = await db.withTransaction(async (client) => {
-      await wipe(client);
-      const a = await auctionService.createAuctionDraft(client, {
+      const a = remember(await auctionService.createAuctionDraft(client, {
         listingId: `L-cl-${now}`,
         videoId: `V-cl-${now}`,
         species: 'horse',
-        ownerUserId: 'sec-owner',
-        createdByUserId: 'sec-owner',
+        ownerUserId: ownerUser,
+        createdByUserId: ownerUser,
         startingPrice: 1000,
         minimumIncrement: 100,
         startAt: new Date(now - 7200000).toISOString(),
         endAt: new Date(now - 3600000).toISOString(),
         requiresHost: false,
-      });
-      await auctionService.transitionAuction(client, a.id, 'review', { actorUserId: 'sec-owner' });
-      await auctionService.transitionAuction(client, a.id, 'scheduled', { actorUserId: 'sec-owner' });
-      await auctionService.transitionAuction(client, a.id, 'live', { actorUserId: 'sec-owner' });
+      }));
+      await auctionService.transitionAuction(client, a.id, 'review', { actorUserId: ownerUser });
+      await auctionService.transitionAuction(client, a.id, 'scheduled', { actorUserId: ownerUser });
+      await auctionService.transitionAuction(client, a.id, 'live', { actorUserId: ownerUser });
       return a;
     });
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/close`, {
@@ -284,13 +374,24 @@ describe('G0.2 — Auction lifecycle security (HTTP + PostgreSQL)', { concurrenc
 
   it('INVALID STATE draft go-live → DENIED 409', async (t) => {
     if (!url) return t.skip('no DB');
-    const auction = await seedDraft('sec-owner');
+    const auction = await seedDraft(ownerUser);
     const res = await httpJson(baseUrl, `/auctions/${auction.id}/go-live`, {
       method: 'POST',
       token: 'tok-owner',
     });
     assert.equal(res.status, 409);
     assert.equal(res.json.code, 'AUCTION_GO_LIVE_INVALID');
+  });
+
+  it('removes only this run and keeps the reference auction', async (t) => {
+    if (!url) return t.skip('no DB');
+    await deleteAuctionIds(createdIds);
+    if (createdIds.length) {
+      const left = await db.getPool().query('SELECT count(*)::int AS n FROM auctions WHERE id = ANY($1::uuid[])', [createdIds]);
+      assert.equal(left.rows[0].n, 0);
+    }
+    const kept = await db.getPool().query('SELECT id FROM auctions WHERE id = $1', [referenceAuctionId]);
+    assert.equal(kept.rowCount, 1);
   });
 });
 

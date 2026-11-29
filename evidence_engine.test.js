@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const evidence = require('./evidence_engine');
+const evidence = require('./src/modules/evidence/evidence_engine');
 
 function emptyStore() {
   return {

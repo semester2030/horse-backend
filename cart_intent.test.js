@@ -106,6 +106,6 @@ test('a missing price is not added as zero', () => {
     body: { catalogItemId: 'item-1', quantity: 1, clientMutationId: 'm1' },
   });
   assert.equal(result.ok, false);
-  assert.equal(result.code, 'PRICE_MISSING');
+  assert.equal(result.code, 'PRICE_INVALID');
   assert.equal(store.carts.has('buyer-1'), false);
 });

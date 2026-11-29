@@ -1,9 +1,38 @@
+const fs = require('fs');
+const path = require('path');
+
 /**
  * حذف حساب المستخدم — Apple Guideline 5.1.1(v)
  *
  * يحذف هوية المستخدم ومحتواه المملوك، ويُجهّل السجلات التشغيلية
  * التي قد تُحتفظ بها لأسباب قانونية/محاسبية قصيرة الأمد.
+ * مستندات التحقق ليست ضمن هذا الاستثناء، فتُحذف مع الحساب.
  */
+
+function removeOwnedVerificationFiles(verificationDir, userId) {
+  const id = String(userId || '');
+  if (!verificationDir || !id || id !== path.basename(id)) return { removed: 0 };
+  const root = path.resolve(verificationDir);
+  const dir = path.resolve(root, id);
+  if (path.dirname(dir) !== root) return { removed: 0 };
+  let info;
+  try {
+    info = fs.lstatSync(dir);
+  } catch (_) {
+    return { removed: 0 };
+  }
+  if (!info.isDirectory()) return { removed: 0 };
+  let removed = 0;
+  for (const name of fs.readdirSync(dir)) {
+    const file = path.join(dir, name);
+    const fileInfo = fs.lstatSync(file);
+    if (!fileInfo.isFile()) continue;
+    fs.unlinkSync(file);
+    removed += 1;
+  }
+  try { fs.rmdirSync(dir); } catch (_) { /* a non-file entry stays; the account files are gone */ }
+  return { removed };
+}
 
 function anonymizedId(userId) {
   return `deleted_${String(userId).slice(0, 8)}`;
@@ -54,7 +83,10 @@ function anonymizeParty(rec, uid, fields) {
 
 function deleteUserAccount(store, userId, extras = {}) {
   const uid = String(userId);
-  if (!store.users.has(uid)) return { ok: false, message: 'المستخدم غير موجود' };
+  const known = extras.user || (store.users && store.users.get(uid)) || null;
+  if (!known && !extras.allowMissingUser && !(store.users && store.users.has(uid))) {
+    return { ok: false, message: 'المستخدم غير موجود' };
+  }
 
   const retained = [];
 
@@ -284,13 +316,13 @@ function deleteUserAccount(store, userId, extras = {}) {
   }
 
   if (extras.otpCodes instanceof Map) {
-    const user = store.users.get(uid);
+    const user = known || store.users.get(uid);
     const phone = user && user.phone ? String(user.phone) : '';
     if (phone) extras.otpCodes.delete(phone);
   }
   if (extras.setupTokens instanceof Map) {
     for (const [tok, entry] of [...extras.setupTokens.entries()]) {
-      if (entry && String(entry.phone || '') === String(store.users.get(uid)?.phone || '')) {
+      if (entry && String(entry.phone || '') === String((known && known.phone) || '')) {
         extras.setupTokens.delete(tok);
       }
     }
@@ -307,29 +339,108 @@ function deleteUserAccount(store, userId, extras = {}) {
   };
 }
 
-function registerAccountLifecycleRoutes(app, ctx) {
-  const { store, saveStore, auth, requireSessionUser, otpCodes, setupTokens } = ctx;
-
-  app.delete('/users/me', auth, requireSessionUser, (req, res) => {
-    const confirm = String(req.body?.confirm || req.query?.confirm || '').trim();
-    if (confirm !== 'DELETE' && confirm !== 'حذف') {
-      return res.status(400).json({
-        message: 'أرسل confirm: "DELETE" أو "حذف" لتأكيد حذف الحساب نهائياً',
-      });
+async function eraseUserAccount(ctx, userId) {
+  const uid = String(userId);
+  const identity = ctx.identityStore || null;
+  const store = ctx.store;
+  let known = null;
+  if (identity) {
+    const row = await identity.getUser(uid);
+    known = row && row.user;
+    if (!known) {
+      const job = await identity.getDeletion(uid);
+      if (job && job.phase === 'done') {
+        if (ctx.deletionAudit) await identity.recordAudit(ctx.deletionAudit);
+        return { ok: true, already: true, retentionNote: 'الحذف اكتمل سابقًا' };
+      }
+      if (job) known = job.snapshot;
     }
-    const result = deleteUserAccount(store, req.authUserId, { otpCodes, setupTokens });
-    if (!result.ok) return res.status(404).json({ message: result.message });
-    saveStore();
-    res.json({
-      ok: true,
-      message: 'تم حذف حسابك وبياناتك الشخصية المرتبطة',
-      retentionNote: result.retentionNote,
-    });
+  } else if (store.users) {
+    known = store.users.get(uid) || null;
+  }
+  if (!known && !(store.users && store.users.has(uid))) {
+    return { ok: false, message: 'المستخدم غير موجود' };
+  }
+  const jobBefore = identity ? await identity.getDeletion(uid) : null;
+  const audit = ctx.deletionAudit || (jobBefore && jobBefore.snapshot && jobBefore.snapshot.audit) || null;
+  if (identity) await identity.beginDeletion(known || { id: uid }, audit);
+  if (ctx.domainStore) {
+    await ctx.domainStore.ready();
+    await ctx.domainStore.purgeUserContent(uid, { phone: known && known.phone });
+  }
+  const local = deleteUserAccount(store, uid, {
+    user: known,
+    allowMissingUser: true,
+    otpCodes: ctx.otpCodes,
+    setupTokens: ctx.setupTokens,
+  });
+  if (!local.ok) return local;
+  if (ctx.commerceStore) await ctx.commerceStore.anonymizeUser(uid);
+  try {
+    await Promise.resolve(ctx.saveStore());
+  } catch (err) {
+    if (typeof ctx.loadStore === 'function') ctx.loadStore();
+    const failure = new Error('تعذر حفظ حذف المحتوى، ولم يكتمل الحذف');
+    failure.status = 503;
+    failure.code = 'DELETION_INCOMPLETE';
+    failure.cause = err;
+    throw failure;
+  }
+  const removedVerificationFiles = removeOwnedVerificationFiles(ctx.verificationDir, uid);
+  if (identity) await identity.finishDeletion(uid, audit);
+  return { ...local, removedVerificationFiles: removedVerificationFiles.removed };
+}
+
+async function resumePendingDeletions(ctx) {
+  if (!ctx.identityStore) return [];
+  const pending = await ctx.identityStore.listPendingDeletions();
+  const done = [];
+  for (const job of pending) {
+    const result = await eraseUserAccount(ctx, job.userId);
+    done.push({ userId: job.userId, ok: Boolean(result.ok) });
+  }
+  return done;
+}
+
+function registerAccountLifecycleRoutes(app, ctx) {
+  const { auth, requireSessionUser } = ctx;
+
+  app.delete('/users/me', auth, requireSessionUser, async (req, res, next) => {
+    try {
+      const confirm = String(req.body?.confirm || req.query?.confirm || '').trim();
+      if (confirm !== 'DELETE' && confirm !== 'حذف') {
+        return res.status(400).json({
+          message: 'أرسل confirm: "DELETE" أو "حذف" لتأكيد حذف الحساب نهائياً',
+        });
+      }
+      const result = await eraseUserAccount({
+        ...ctx,
+        deletionAudit: {
+          id: `user.delete:${req.authUserId}`,
+          actorId: req.authUserId,
+          action: 'user.delete',
+          entityType: 'user',
+          entityId: req.authUserId,
+          note: 'self',
+        },
+      }, req.authUserId);
+      if (!result.ok) return res.status(404).json({ message: result.message });
+      res.json({
+        ok: true,
+        message: 'تم حذف حسابك وبياناتك الشخصية المرتبطة',
+        retentionNote: result.retentionNote,
+      });
+    } catch (err) {
+      next(err);
+    }
   });
 }
 
 module.exports = {
   deleteUserAccount,
+  eraseUserAccount,
+  removeOwnedVerificationFiles,
+  resumePendingDeletions,
   revokeUserTokens,
   registerAccountLifecycleRoutes,
 };

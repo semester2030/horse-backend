@@ -1,0 +1,93 @@
+{
+  "capturedFor": "P3_FULL_CLOSURE_RC1: جداول المجال عند domainDatabaseUrl، والإغلاق ما زال غير مكتمل",
+  "rules": [
+    "جداول المزادات ومهاجرات auctions/migrations تبقى كما هي.",
+    "عند تفعيل commerceDatabaseUrl أو COMMERCE_DATABASE_URL في التشغيل المعتاد تكون PostgreSQL مصدر الحقيقة للبيانات المنقولة.",
+    "قراءة الكتالوج والسلة والطلب عند التفعيل تأتي من PostgreSQL في الطلب نفسه، لا من نسخة الذاكرة التي حمّلها ensureCommerceHydrated مرة واحدة.",
+    "حفظ store.json بعد COMMIT مساند. فشله لا يغيّر حالة الرد ولا يُعد تراجعًا عن المعاملة.",
+    "عند ضبط identityDatabaseUrl تصبح PostgreSQL مصدر المستخدمين والجلسات وحسابات الإدارة. بلا الرابط يبقى الوضع القديم على store.json. الترتيب التالي: الخيل والمفضلة والحجوزات، ثم النقل والرحلات، ثم الخدمات والفيديو والرسائل، ثم الخبراء والكيانات."
+  ],
+  "activation": "COMMERCE_DATABASE_URL على node index.js يفعّل التجارة والهوية معًا بعد حارس القاعدة المعزولة. identityDatabaseUrl وحده يفعّل الهوية. الإغلاق عبر closeCommerce داخل shutdown.",
+  "postgresqlAuctions": {
+    "writer": "backend/auctions",
+    "migrations": "backend/auctions/migrations",
+    "movedInP3": false
+  },
+  "movedToCommercePostgres": [
+    {
+      "key": "catalogItems",
+      "table": "commerce_catalog_items",
+      "read": "GET /catalog/items و GET /catalog/items/:id يقرآن الصف من PostgreSQL عند كل طلب",
+      "write": "PATCH يحدّث الحقول المسموحة فقط: الوسائط والصور والفيديو والموقع والتواصل والحالة والوحدة والعملة والنوع والتوفر والمخزون. الوصف لا يكتب stock_quantity. زيادة المخزون تحدّث inStock من الكمية الحالية.",
+      "routes": ["GET /catalog/items", "GET /catalog/items/:id", "POST /catalog/items", "PATCH /catalog/items/:id", "DELETE /catalog/items/:id"]
+    },
+    {
+      "key": "carts",
+      "table": "commerce_carts",
+      "read": "GET /cart يقرأ الصف والإصدار من PostgreSQL. الإضافة وتعديل الكمية يقرآن المنتج الحالي، ويحذفان نسخة الذاكرة إذا لم يعد الصف موجودًا.",
+      "write": "كل طلب يحمل سلته ومعرّف عمليته إلى الحفظ. لا يُقرأ المعرّف من الكائن المشترك بعد الانتظار. الكتابة ومعرّف العملية في معاملة واحدة.",
+      "routes": ["GET /cart", "POST /cart/items", "PATCH /cart/items/:catalogItemId", "DELETE /cart/items/:catalogItemId", "DELETE /cart"]
+    },
+    {
+      "key": "orders",
+      "table": "commerce_orders",
+      "read": "GET /orders و GET /orders/:id من PostgreSQL",
+      "write": "تغيير الحالة والتحصيل والإلغاء داخل معاملة تقفل الصف الحالي. استعادة المخزون مرة واحدة.",
+      "routes": ["GET /orders", "GET /orders/:id", "POST /orders/checkout", "PATCH /orders/:id"]
+    },
+    {
+      "key": "checkoutAttempts",
+      "table": "commerce_checkout_attempts",
+      "contract": "نفس المفتاح ونفس بصمة العنوان وطريقة الدفع يعيد الطلبات نفسها. اختلاف البصمة 409 دون خصم أو طلب جديد. فشل الحفظ المساند بعد COMMIT يبقي الرد مطابقًا للطلب المحفوظ."
+    },
+    {
+      "key": "outbox",
+      "table": "commerce_outbox",
+      "write": "صف واحد لكل event_id داخل المعاملة. التسليم يدرج commerce_notifications ثم يعلّم delivered_at في المعاملة نفسها. الذاكرة ليست تسليمًا. الاستعادة تتم عند التشغيل وGET /messages دون شراء جديد."
+    }
+  ],
+  "movedToIdentityPostgres": [
+    {
+      "key": "users",
+      "table": "identity_users",
+      "read": "عند التفعيل تُقرأ الجلسة والملف وقوائم الإدارة والتوثيق والحظر والتقارير وموقع البائع واسم طالب الخبير وبيانات التواصل من PostgreSQL. نتيجة فارغة تعني أن المستخدم غير موجود ولا تُستبدل بنسخة الذاكرة.",
+      "write": "إنشاء الحساب وإصدار الجلسة في معاملة واحدة. تعيين الدور وإصدار الرموز في معاملة واحدة. إنشاء المدير وتسجيل دخوله وتعديله يحفظان سجل التدقيق في المعاملة نفسها. حذف الحساب لا يُعلَن قبل حفظ المحتوى، ثم تُمسح البيانات الشخصية من اللقطة."
+    },
+    {
+      "key": "accessTokens",
+      "table": "identity_access_tokens",
+      "note": "لا انتهاء زمني على الخادم. expiresIn=3600 تلميح للعميل كما كان. الإبطال عند حذف الحساب."
+    },
+    {
+      "key": "refreshTokens",
+      "table": "identity_refresh_tokens",
+      "note": "لم تكن تُحفظ في store.json. الجلسات القديمة التي بقيت في الذاكرة فقط لا تُرحَّل، وتجديدها بعد إعادة التشغيل غير ممكن. الجلسات الجديدة تبقى بعد إعادة التشغيل."
+    },
+    {
+      "key": "adminUsers",
+      "table": "identity_admin_users",
+      "note": "هاش الملح وكلمة المرور يبقيان كما هما. التعطيل وتغيير الدور يظهران في الطلب التالي على كل النسخ. تهيئة المدير الأول بقفل استشاري ومن ADMIN_EMAIL وADMIN_PASSWORD فقط. إنشاء الحساب وسجل team.create في معاملة واحدة."
+    }
+  ],
+  "remainOnStoreJson": [
+    "horses",
+    "favorites",
+    "bookings",
+    "transportRequests",
+    "negotiations",
+    "offers",
+    "trips",
+    "drivers",
+    "vehicles",
+    "trackingSessions",
+    "services",
+    "videos",
+    "messages",
+    "experts",
+    "professionalEntities",
+    "idempotencyKeys",
+    "cartMutations",
+    "storeOfferAttempts"
+  ],
+  "memoryOnly": ["otpCodes", "setupTokens"]
+}

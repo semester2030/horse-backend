@@ -198,7 +198,8 @@ async function withTransaction(fn) {
     if (code === 'G17_INJECTED_DB' || code.startsWith('08') || code === 'ECONNREFUSED') {
       obs.recordDbError();
     }
-    throw err;
+    const { sanitizeDatabaseError } = require('./http_errors');
+    throw sanitizeDatabaseError(err);
   } finally {
     client.release();
   }

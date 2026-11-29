@@ -2,6 +2,7 @@
 
 const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
+const { Client } = require('pg');
 const { CAPABILITY } = require('./services/haraj_auctioneer_auth');
 
 const url =
@@ -77,6 +78,7 @@ function payload() {
     startAt: start.toISOString(),
     endAt: new Date(start.getTime() + 3600000).toISOString(),
     location: { city: 'الرياض', lat: 24.7136, lng: 46.6753 },
+    inspection: { available: true, windows: 'بعد العصر' },
     mediaVideoHlsUrl: 'https://videodelivery.net/g4/manifest/video.m3u8',
     mediaVideoCloudflareId: 'g4-ph',
   };
@@ -275,6 +277,27 @@ describe('G4 auctioneer HTTP', { concurrency: 1 }, () => {
     });
     assert.equal(note.status, 200);
     assert.equal(note.json.auction.harajReview.internalNote.includes('سرية'), true);
+    assert.equal(note.json.auction.harajReview.operationalStatus, 'under_review');
+    const reader = new Client({ connectionString: url, connectionTimeoutMillis: 3000 });
+    await reader.connect();
+    try {
+      const stored = await reader.query(
+        `SELECT payload->>'internalNote' AS note
+         FROM auction_events
+         WHERE auction_id = $1 AND event_type = 'haraj.auctioneer.internal_note'
+         ORDER BY created_at DESC LIMIT 1`,
+        [id],
+      );
+      assert.equal(stored.rows[0].note.includes('سرية'), true);
+      const decisions = await reader.query(
+        `SELECT count(*)::int AS n FROM auction_events
+         WHERE auction_id = $1 AND event_type LIKE 'haraj.auctioneer.%' AND event_type <> 'haraj.auctioneer.internal_note'`,
+        [id],
+      );
+      assert.equal(decisions.rows[0].n, 0);
+    } finally {
+      await reader.end();
+    }
 
     const publicGet = await httpJson(baseUrl, `/auctions/${id}`);
     assert.equal(publicGet.status, 200);

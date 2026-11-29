@@ -2,8 +2,8 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const journey = require('./journey_engine');
-const negotiation = require('./negotiation_engine');
+const journey = require('./src/modules/journeys/journey_engine');
+const negotiation = require('./src/modules/negotiation/negotiation_engine');
 
 function emptyStore() {
   return {

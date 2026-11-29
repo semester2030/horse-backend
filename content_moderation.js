@@ -32,11 +32,20 @@ function isUserBlocked(user, otherUserId) {
   return userModerationPrefs(user).blockedUserIds.includes(String(otherUserId));
 }
 
+async function loadModerationUser(ctx, userId) {
+  if (ctx.identityStore) {
+    const row = await ctx.identityStore.getUser(userId);
+    return row || { user: null, version: null };
+  }
+  return { user: ctx.store.users.get(userId) || null, version: null };
+}
+
 function registerContentModerationRoutes(app, ctx) {
-  const { store, saveStore, id, auth, requireSessionUser } = ctx;
+  const { store, saveStore, id, auth, requireSessionUser, domainStore } = ctx;
   ensureModerationStore(store);
 
-  app.post('/content-reports', auth, requireSessionUser, (req, res) => {
+  app.post('/content-reports', auth, requireSessionUser, async (req, res, next) => {
+    try {
     const targetType = String(req.body?.targetType || '').trim();
     const targetId = String(req.body?.targetId || '').trim();
     const reason = String(req.body?.reason || 'other').trim();
@@ -61,14 +70,24 @@ function registerContentModerationRoutes(app, ctx) {
       status: 'open',
       createdAt: new Date().toISOString(),
     };
-    store.contentReports.unshift(report);
-    saveStore();
+    if (domainStore) {
+      await domainStore.withUnit(['contentReports'], (local) => {
+        if (!Array.isArray(local.contentReports)) local.contentReports = [];
+        local.contentReports.unshift(report);
+      }, { lock: `report:${report.id}` });
+    } else {
+      store.contentReports.unshift(report);
+      saveStore();
+    }
     res.status(201).json(report);
+    } catch (err) { next(err); }
   });
 
-  app.post('/users/me/moderation', auth, requireSessionUser, (req, res) => {
+  app.post('/users/me/moderation', auth, requireSessionUser, async (req, res, next) => {
+    try {
     const action = String(req.body?.action || '').trim();
-    const user = store.users.get(req.authUserId);
+    const loaded = await loadModerationUser(ctx, req.authUserId);
+    const user = loaded.user;
     if (!user) return res.status(404).json({ message: 'المستخدم غير موجود' });
 
     const prefs = userModerationPrefs(user);
@@ -91,8 +110,11 @@ function registerContentModerationRoutes(app, ctx) {
       }
       user.moderation = prefs;
       user.updatedAt = new Date().toISOString();
-      store.users.set(req.authUserId, user);
-      saveStore();
+      if (ctx.identityStore) await ctx.identityStore.saveUser(user, loaded.version);
+      else store.users.set(req.authUserId, user);
+      try { saveStore(); } catch (err) {
+        if (!ctx.identityStore) throw err;
+      }
       return res.json({ ok: true, moderation: prefs });
     }
 
@@ -109,18 +131,28 @@ function registerContentModerationRoutes(app, ctx) {
       }
       user.moderation = prefs;
       user.updatedAt = new Date().toISOString();
-      store.users.set(req.authUserId, user);
-      saveStore();
+      if (ctx.identityStore) await ctx.identityStore.saveUser(user, loaded.version);
+      else store.users.set(req.authUserId, user);
+      try { saveStore(); } catch (err) {
+        if (!ctx.identityStore) throw err;
+      }
       return res.json({ ok: true, moderation: prefs });
     }
 
     return res.status(400).json({ message: 'إجراء غير مدعوم' });
+    } catch (err) {
+      next(err);
+    }
   });
 
-  app.get('/users/me/moderation', auth, requireSessionUser, (req, res) => {
-    const user = store.users.get(req.authUserId);
-    if (!user) return res.status(404).json({ message: 'المستخدم غير موجود' });
-    res.json(userModerationPrefs(user));
+  app.get('/users/me/moderation', auth, requireSessionUser, async (req, res, next) => {
+    try {
+      const loaded = await loadModerationUser(ctx, req.authUserId);
+      if (!loaded.user) return res.status(404).json({ message: 'المستخدم غير موجود' });
+      res.json(userModerationPrefs(loaded.user));
+    } catch (err) {
+      next(err);
+    }
   });
 }
 

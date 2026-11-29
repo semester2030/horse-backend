@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const tr = require('./transport_requests');
+const tr = require('./src/modules/transport/transport_requests');
 
 function emptyStore() {
   return {
@@ -147,6 +147,7 @@ describe('transport_requests providers', () => {
       capacityPerVehicle: 4,
       numberOfVehicles: 1,
       location: { latitude: 24.71, longitude: 46.67 },
+      applicableSpecies: ['horse'],
     });
     const payload = tr.listProvidersForRequest(store, request);
     assert.equal(payload.providers.length, 1);
@@ -216,6 +217,7 @@ describe('transport_requests providers', () => {
       capacityPerVehicle: 3,
       numberOfVehicles: 5,
       location: { latitude: 24.75, longitude: 46.71 },
+      applicableSpecies: ['horse'],
     });
 
     const payload = tr.listProvidersForRequest(store, request);
@@ -278,6 +280,7 @@ describe('transport_requests providers', () => {
       capacityPerVehicle: 2,
       numberOfVehicles: 3,
       location: { latitude: 24.71, longitude: 46.67 },
+      applicableSpecies: ['horse'],
     });
     store.services.set('ind', {
       id: 'ind',
@@ -287,6 +290,7 @@ describe('transport_requests providers', () => {
       capacityPerVehicle: 2,
       numberOfVehicles: 1,
       location: { latitude: 24.72, longitude: 46.68 },
+      applicableSpecies: ['horse'],
     });
     const payload = tr.listProvidersForRequest(store, {
       id: 'r1',
@@ -322,6 +326,7 @@ describe('transport_requests providers', () => {
         capacityPerVehicle: 4,
         numberOfVehicles: 1,
         location: { latitude: 24.71, longitude: 46.67 },
+        applicableSpecies: ['horse'],
       });
     }
     const payload = tr.listProvidersForRequest(store, {

@@ -1,0 +1,602 @@
+[
+  {
+    "method": "GET",
+    "path": "/bookings",
+    "group": "bookings"
+  },
+  {
+    "method": "POST",
+    "path": "/bookings",
+    "group": "bookings"
+  },
+  {
+    "method": "PATCH",
+    "path": "/bookings/:id",
+    "group": "bookings"
+  },
+  {
+    "method": "GET",
+    "path": "/services",
+    "group": "bookings"
+  },
+  {
+    "method": "POST",
+    "path": "/services",
+    "group": "bookings"
+  },
+  {
+    "method": "DELETE",
+    "path": "/services/:id",
+    "group": "bookings"
+  },
+  {
+    "method": "PATCH",
+    "path": "/services/:id",
+    "group": "bookings"
+  },
+  {
+    "method": "GET",
+    "path": "/services/:id/availability",
+    "group": "bookings"
+  },
+  {
+    "method": "POST",
+    "path": "/crm/contact-leads",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/crm/leads",
+    "group": "entities"
+  },
+  {
+    "method": "POST",
+    "path": "/professional-entities",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/:id",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/me",
+    "group": "entities"
+  },
+  {
+    "method": "PATCH",
+    "path": "/professional-entities/me",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/me/listings",
+    "group": "entities"
+  },
+  {
+    "method": "POST",
+    "path": "/professional-entities/me/listings/attach",
+    "group": "entities"
+  },
+  {
+    "method": "POST",
+    "path": "/professional-entities/me/listings/detach",
+    "group": "entities"
+  },
+  {
+    "method": "PATCH",
+    "path": "/professional-entities/me/listings/original-owner",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/me/preview",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/me/weekly-collections",
+    "group": "entities"
+  },
+  {
+    "method": "POST",
+    "path": "/professional-entities/me/weekly-collections",
+    "group": "entities"
+  },
+  {
+    "method": "POST",
+    "path": "/professional-entities/me/weekly-collections/:collectionId/items",
+    "group": "entities"
+  },
+  {
+    "method": "POST",
+    "path": "/professional-entities/me/weekly-collections/:collectionId/items/remove",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/public/:slug",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/public/:slug/contact",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/public/:slug/listings",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/professional-entities/public/:slug/weekly",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/s/:slug",
+    "group": "entities"
+  },
+  {
+    "method": "GET",
+    "path": "/experts",
+    "group": "experts"
+  },
+  {
+    "method": "GET",
+    "path": "/experts/:id",
+    "group": "experts"
+  },
+  {
+    "method": "GET",
+    "path": "/experts/:id/my-rating",
+    "group": "experts"
+  },
+  {
+    "method": "POST",
+    "path": "/experts/:id/ratings",
+    "group": "experts"
+  },
+  {
+    "method": "POST",
+    "path": "/experts/apply",
+    "group": "experts"
+  },
+  {
+    "method": "PATCH",
+    "path": "/experts/me",
+    "group": "experts"
+  },
+  {
+    "method": "GET",
+    "path": "/experts/me/application",
+    "group": "experts"
+  },
+  {
+    "method": "POST",
+    "path": "/experts/requests",
+    "group": "experts"
+  },
+  {
+    "method": "PATCH",
+    "path": "/experts/requests/:id/reject",
+    "group": "experts"
+  },
+  {
+    "method": "PATCH",
+    "path": "/experts/requests/:id/reply",
+    "group": "experts"
+  },
+  {
+    "method": "GET",
+    "path": "/experts/requests/mine",
+    "group": "experts"
+  },
+  {
+    "method": "GET",
+    "path": "/geo/categories",
+    "group": "geo"
+  },
+  {
+    "method": "POST",
+    "path": "/geo/clusters",
+    "group": "geo"
+  },
+  {
+    "method": "POST",
+    "path": "/geo/discover",
+    "group": "geo"
+  },
+  {
+    "method": "GET",
+    "path": "/geo/metrics",
+    "group": "geo"
+  },
+  {
+    "method": "POST",
+    "path": "/geo/places",
+    "group": "geo"
+  },
+  {
+    "method": "GET",
+    "path": "/geo/places/:id",
+    "group": "geo"
+  },
+  {
+    "method": "PUT",
+    "path": "/geo/places/:id",
+    "group": "geo"
+  },
+  {
+    "method": "POST",
+    "path": "/geo/sync/all",
+    "group": "geo"
+  },
+  {
+    "method": "POST",
+    "path": "/geo/sync/stable",
+    "group": "geo"
+  },
+  {
+    "method": "GET",
+    "path": "/favorites/:userId",
+    "group": "listings"
+  },
+  {
+    "method": "PATCH",
+    "path": "/favorites/:userId",
+    "group": "listings"
+  },
+  {
+    "method": "POST",
+    "path": "/favorites/:userId/items",
+    "group": "listings"
+  },
+  {
+    "method": "DELETE",
+    "path": "/favorites/:userId/items/:horseId",
+    "group": "listings"
+  },
+  {
+    "method": "GET",
+    "path": "/horses",
+    "group": "listings"
+  },
+  {
+    "method": "POST",
+    "path": "/horses",
+    "group": "listings"
+  },
+  {
+    "method": "GET",
+    "path": "/horses/:id",
+    "group": "listings"
+  },
+  {
+    "method": "PATCH",
+    "path": "/horses/:id",
+    "group": "listings"
+  },
+  {
+    "method": "GET",
+    "path": "/messages",
+    "group": "messages"
+  },
+  {
+    "method": "POST",
+    "path": "/messages",
+    "group": "messages"
+  },
+  {
+    "method": "POST",
+    "path": "/content-reports",
+    "group": "reports"
+  },
+  {
+    "method": "GET",
+    "path": "/users/me/moderation",
+    "group": "reports"
+  },
+  {
+    "method": "POST",
+    "path": "/users/me/moderation",
+    "group": "reports"
+  },
+  {
+    "method": "GET",
+    "path": "/bookings/:bookingId/trip",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/offers/:offerId/accept",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/offers/:offerId/counter",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/offers/:offerId/reject",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/offers/:offerId/withdraw",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/providers/me/drivers",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/providers/me/drivers",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/providers/me/vehicles",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/providers/me/vehicles",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/transport-requests",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/transport-requests/:requestId",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/transport-requests/:requestId/cancel",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/transport-requests/:requestId/negotiation",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/transport-requests/:requestId/negotiation",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/transport-requests/:requestId/offers",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/transport-requests/:requestId/offers",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/transport-requests/:requestId/providers",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/assign-driver",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/assign-vehicle",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId/evidence",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/evidence/attachments",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/evidence/complete",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/evidence/otp/generate",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/evidence/otp/verify",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/evidence/photos",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/evidence/signature",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId/evidence/timeline",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId/timeline",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId/tracking",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/tracking/complete",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId/tracking/eta",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId/tracking/history",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/tracking/location",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/tracking/pause",
+    "group": "transport"
+  },
+  {
+    "method": "GET",
+    "path": "/trips/:tripId/tracking/position",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/tracking/resume",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/tracking/start",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/tracking/stop",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/trips/:tripId/transition",
+    "group": "transport"
+  },
+  {
+    "method": "POST",
+    "path": "/media/images/direct-upload",
+    "group": "video"
+  },
+  {
+    "method": "GET",
+    "path": "/media/public/stream-customer-hash",
+    "group": "video"
+  },
+  {
+    "method": "GET",
+    "path": "/media/stream/:videoId",
+    "group": "video"
+  },
+  {
+    "method": "POST",
+    "path": "/media/stream/direct-upload",
+    "group": "video"
+  },
+  {
+    "method": "GET",
+    "path": "/videos",
+    "group": "video"
+  },
+  {
+    "method": "POST",
+    "path": "/videos",
+    "group": "video"
+  },
+  {
+    "method": "DELETE",
+    "path": "/videos/:id",
+    "group": "video"
+  },
+  {
+    "method": "PATCH",
+    "path": "/videos/:id",
+    "group": "video"
+  },
+  {
+    "method": "GET",
+    "path": "/videos/:id/comments",
+    "group": "video"
+  },
+  {
+    "method": "POST",
+    "path": "/videos/:id/comments",
+    "group": "video"
+  },
+  {
+    "method": "GET",
+    "path": "/videos/:id/favorite-status",
+    "group": "video"
+  },
+  {
+    "method": "PATCH",
+    "path": "/videos/:id/favorites",
+    "group": "video"
+  },
+  {
+    "method": "GET",
+    "path": "/videos/:id/like-status",
+    "group": "video"
+  },
+  {
+    "method": "PATCH",
+    "path": "/videos/:id/likes",
+    "group": "video"
+  },
+  {
+    "method": "POST",
+    "path": "/videos/:id/replace-media",
+    "group": "video"
+  },
+  {
+    "method": "PATCH",
+    "path": "/videos/:id/shares",
+    "group": "video"
+  },
+  {
+    "method": "PATCH",
+    "path": "/videos/:id/views",
+    "group": "video"
+  },
+  {
+    "method": "POST",
+    "path": "/videos/store-offers",
+    "group": "video"
+  }
+]

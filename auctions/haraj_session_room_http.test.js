@@ -83,7 +83,10 @@ describe('G5 session/room HTTP', { concurrency: 1 }, () => {
   });
 
   after(async () => {
-    if (server) await new Promise((resolve) => server.close());
+    if (server) {
+      if (typeof server.closeAllConnections === 'function') server.closeAllConnections();
+      await new Promise((resolve, reject) => server.close((err) => (err ? reject(err) : resolve())));
+    }
     if (db) await db.closePool();
   });
 

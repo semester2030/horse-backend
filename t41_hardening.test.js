@@ -8,7 +8,7 @@ const {
   getTransportConfig,
   DEFAULT_OFFER_TTL_MS,
 } = require('./transport_config');
-const negotiation = require('./negotiation_engine');
+const negotiation = require('./src/modules/negotiation/negotiation_engine');
 const { createWsHub, createRoomSequencer } = require('./ws_hub');
 
 describe('AcceptLockProvider (T4.1)', () => {

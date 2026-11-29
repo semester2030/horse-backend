@@ -185,6 +185,8 @@ async function enrichAuctionSummary(pool, auction, row, { wsHub } = {}) {
 }
 
 async function getAuctionById(pool, id, { wsHub } = {}) {
+  const { assertUuid } = require('../http_errors');
+  assertUuid(id);
   const { rows } = await pool.query(
     `SELECT a.*, l.listing_id, l.video_id, l.title AS lot_title
      FROM auctions a JOIN auction_lots l ON l.id = a.lot_id WHERE a.id = $1`,
@@ -211,6 +213,8 @@ async function listBids(
   auctionId,
   { limit = 20, cursor, includeBidderId = false } = {},
 ) {
+  const { assertUuid } = require('../http_errors');
+  assertUuid(auctionId);
   const lim = Math.min(Math.max(Number(limit) || 20, 1), 50);
   const decoded = decodeBidCursor(cursor);
   const params = [auctionId];

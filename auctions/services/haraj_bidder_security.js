@@ -396,6 +396,9 @@ async function upsertBidderProfile(client, {
   suspendedReason,
   revokedReason,
 }) {
+  if (!(await g10TablesReady(client))) {
+    fail(503, 'HARAJ_G10_SCHEMA_MISSING', 'Migration 011 is not applied');
+  }
   const existing = await loadProfile(client, userId);
   const nextStatus = eligibilityStatus || (existing && existing.eligibility_status) || 'verified';
   if (!ELIGIBILITY_STATES.includes(nextStatus)) {
@@ -458,6 +461,9 @@ async function issueStagingTestSecurity(client, {
   expiresAt,
   idempotencyKey,
 }) {
+  if (!(await g10TablesReady(client))) {
+    fail(503, 'HARAJ_G10_SCHEMA_MISSING', 'Migration 011 is not applied');
+  }
   const profile = await loadProfile(client, userId);
   if (!profile) fail(404, 'HARAJ_BIDDER_NOT_FOUND', 'Bidder profile required before Bid Security');
   const limit = money(authorizedLimit);

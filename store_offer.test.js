@@ -9,7 +9,7 @@ const {
   shouldRestoreStock,
   canCustomerCancel,
   assertCashCollection,
-} = require('./marketplace_commerce');
+} = require('./src/modules/commerce/marketplace_commerce');
 
 function freshStore() {
   return { videos: new Map(), catalogItems: new Map(), storeOfferAttempts: new Map() };

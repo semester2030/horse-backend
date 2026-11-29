@@ -22,7 +22,25 @@ const { removePlacesForServiceId } = require('./query_engine');
 const { healMissingServicePlaces } = require('./heal_service_places');
 
 function registerGeoDiscoveryRoutes(app, ctx) {
-  const { store, saveStore, id, auth, requireSessionUser } = ctx;
+  const { store, saveStore, id, auth, requireSessionUser, domainStore } = ctx;
+  const GEO_KEYS = ['services', 'servicePlaces'];
+  async function geoView() {
+    if (!domainStore) return store;
+    const services = await domainStore.readMap('services');
+    const servicePlaces = await domainStore.readMap('servicePlaces');
+    return { ...store, services, servicePlaces };
+  }
+  async function commitGeo(fn) {
+    if (!domainStore) {
+      const result = fn(store);
+      try { saveStore(); } catch (_) { /* JSON persist is best-effort for geo */ }
+      return result;
+    }
+    return domainStore.withUnit(GEO_KEYS, (local) => {
+      local.catalogItems = store.catalogItems;
+      return fn(local);
+    }, { lock: 'geo:service-places' });
+  }
   const engine =
     ctx.geoDiscoveryEngine ||
     createGeoDiscoveryEngine({
@@ -146,53 +164,73 @@ function registerGeoDiscoveryRoutes(app, ctx) {
   }
 
   // Discover — viewport + filters + limit + cursor (server-authoritative)
-  app.post('/geo/discover', (req, res) => {
+  app.post('/geo/discover', async (req, res, next) => {
+    try {
     const gated = requireCanonicalSpeciesOrEmptyResult(req.body || {});
     if (gated.emptyBecauseNoSpecies) {
       res.setHeader('X-GDE-Species', 'REQUIRED');
       return res.json(gated.response);
     }
-    const result = healThenDiscover(gated.body);
+    if (domainStore) {
+      const heal = await commitGeo((local) => healMissingServicePlaces(local, (service) => {
+        const stable = syncStableServiceToPlaces(local, service);
+        return stable.ok ? stable : syncServiceToPlaces(local, service);
+      }));
+      if (heal.healed > 0) bumpCache();
+    }
+    const model = domainStore ? await geoView() : store;
+    const result = domainStore ? engine.discover(model, gated.body) : healThenDiscover(gated.body);
     if (!result.ok) {
       return res.status(result.status || 400).json({ message: result.message });
     }
     if (result.cached) res.setHeader('X-GDE-Cache', 'HIT');
     else res.setHeader('X-GDE-Cache', 'MISS');
     return res.json(result.response);
+    } catch (err) { next(err); }
   });
 
   // Clusters — explicit cluster mode
-  app.post('/geo/clusters', (req, res) => {
+  app.post('/geo/clusters', async (req, res, next) => {
+    try {
     const gated = requireCanonicalSpeciesOrEmptyResult(req.body || {});
     if (gated.emptyBecauseNoSpecies) {
       res.setHeader('X-GDE-Species', 'REQUIRED');
       return res.json(gated.response);
     }
-    const heal = healMissingServicePlaces(store, syncAnyService);
-    if (heal.healed > 0) {
-      bumpCache();
-      try {
-        saveStore();
-      } catch (_) {
-        /* ignore */
+    if (domainStore) {
+      const heal = await commitGeo((local) => healMissingServicePlaces(local, (service) => {
+        const stable = syncStableServiceToPlaces(local, service);
+        return stable.ok ? stable : syncServiceToPlaces(local, service);
+      }));
+      if (heal.healed > 0) bumpCache();
+    } else {
+      const heal = healMissingServicePlaces(store, syncAnyService);
+      if (heal.healed > 0) {
+        bumpCache();
+        try { saveStore(); } catch (_) { /* ignore */ }
       }
     }
-    const result = engine.clustersOnly(store, gated.body);
+    const model = domainStore ? await geoView() : store;
+    const result = engine.clustersOnly(model, gated.body);
     if (!result.ok) {
       return res.status(result.status || 400).json({ message: result.message });
     }
     if (result.cached) res.setHeader('X-GDE-Cache', 'HIT');
     else res.setHeader('X-GDE-Cache', 'MISS');
     return res.json(result.response);
+    } catch (err) { next(err); }
   });
 
   // Place details (discovery payload — not booking)
-  app.get('/geo/places/:id', (req, res) => {
-    const result = engine.placeDetails(store, req.params.id);
+  app.get('/geo/places/:id', async (req, res, next) => {
+    try {
+    const model = await geoView();
+    const result = engine.placeDetails(model, req.params.id);
     if (!result.ok) {
       return res.status(result.status || 404).json({ message: result.message });
     }
     return res.json({ place: result.place });
+    } catch (err) { next(err); }
   });
 
   // Categories + shared filter keys
@@ -223,38 +261,42 @@ function registerGeoDiscoveryRoutes(app, ctx) {
   });
 
   // Sync stable services → boarding ServicePlaces (GDE-03A)
-  app.post('/geo/sync/stable', auth, requireSessionUser, (req, res) => {
-    const out = syncAllStableServices(store);
-    bumpCache();
-    saveStore();
-    res.json({ ok: true, ...out });
+  app.post('/geo/sync/stable', auth, requireSessionUser, async (req, res, next) => {
+    try {
+      const out = await commitGeo((model) => syncAllStableServices(model));
+      bumpCache();
+      res.json({ ok: true, ...out });
+    } catch (err) { next(err); }
   });
 
-  // Sync all verticals (training/vet/feed/equipment + stable + catalog)
-  app.post('/geo/sync/all', auth, requireSessionUser, (req, res) => {
-    const out = rebuildGeoIndex();
-    saveStore();
-    res.json(out);
+  app.post('/geo/sync/all', auth, requireSessionUser, async (req, res, next) => {
+    try {
+      const out = await commitGeo((model) => {
+        const boarding = syncAllStableServices(model);
+        const other = syncAllCategorizedServices(model);
+        const catalog = syncAllCatalogItems(model);
+        return { ok: true, boarding: boarding.synced, other: other.synced, catalog: catalog.synced, places: model.servicePlaces ? model.servicePlaces.size : 0 };
+      });
+      bumpCache();
+      res.json(out);
+    } catch (err) { next(err); }
   });
 
-  // Admin/dev upsert for Core indexing (authenticated). No vertical fields required.
-  app.put('/geo/places/:id', auth, requireSessionUser, (req, res) => {
-    const body = { ...(req.body || {}), id: req.params.id };
-    const result = engine.upsertPlace(store, body, id);
-    if (!result.ok) {
-      return res.status(result.status || 400).json({ message: result.message });
-    }
-    saveStore();
-    return res.json({ place: result.place });
+  app.put('/geo/places/:id', auth, requireSessionUser, async (req, res, next) => {
+    try {
+      const body = { ...(req.body || {}), id: req.params.id };
+      const result = await commitGeo((model) => engine.upsertPlace(model, body, id));
+      if (!result.ok) return res.status(result.status || 400).json({ message: result.message });
+      return res.json({ place: result.place });
+    } catch (err) { next(err); }
   });
 
-  app.post('/geo/places', auth, requireSessionUser, (req, res) => {
-    const result = engine.upsertPlace(store, req.body || {}, id);
-    if (!result.ok) {
-      return res.status(result.status || 400).json({ message: result.message });
-    }
-    saveStore();
-    return res.status(201).json({ place: result.place });
+  app.post('/geo/places', auth, requireSessionUser, async (req, res, next) => {
+    try {
+      const result = await commitGeo((model) => engine.upsertPlace(model, req.body || {}, id));
+      if (!result.ok) return res.status(result.status || 400).json({ message: result.message });
+      return res.status(201).json({ place: result.place });
+    } catch (err) { next(err); }
   });
 
   return {
@@ -269,6 +311,10 @@ function registerGeoDiscoveryRoutes(app, ctx) {
       removePlacesForServiceId(store, serviceId),
     rebuildGeoIndex,
     bumpCache,
+    indexService: (service) => commitGeo((model) => {
+      const a = syncStableServiceToPlaces(model, service);
+      return a.ok ? a : syncServiceToPlaces(model, service);
+    }),
   };
 }
 

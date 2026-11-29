@@ -1,16 +1,31 @@
 'use strict';
 
-const marketplaceCommerce = require('./marketplace_commerce');
+const marketplaceCommerce = require('./src/modules/commerce/marketplace_commerce');
 
 function mutationKey(userId, mutationId) {
   return `${userId}::${mutationId}`;
+}
+
+function cloneCart(userId, existing) {
+  const items = Array.isArray(existing && existing.items) ? existing.items : [];
+  return {
+    userId,
+    items: items.map((line) => ({
+      ...line,
+      snapshot: line && line.snapshot && typeof line.snapshot === 'object'
+        ? { ...line.snapshot }
+        : line && line.snapshot,
+    })),
+    updatedAt: existing && existing.updatedAt,
+    version: existing && existing.version,
+  };
 }
 
 /**
  * Adds a supplies line to the existing cart.
  * A mutation id replays the same user/product/quantity and rejects a different payload.
  */
-function addToCart({ store, userId, body }) {
+function addToCart({ store, userId, body, deferMutation = false }) {
   const catalogItemId = String(body?.catalogItemId || '');
   const qty = Math.max(1, parseInt(body?.quantity, 10) || 1);
   const mutationId = String(body?.clientMutationId || '').trim();
@@ -40,11 +55,12 @@ function addToCart({ store, userId, body }) {
   if ((product.status || 'active') !== 'active' || product.inStock === false) {
     return { ok: false, status: 400, message: 'المنتج غير متوفر' };
   }
-  if (!Number.isFinite(Number(product.price)) || Number(product.price) <= 0) {
-    return { ok: false, status: 400, code: 'PRICE_MISSING', message: 'سعر المنتج غير صالح للشراء' };
+  const quoted = marketplaceCommerce.quoteCatalogPrice(product.price, product.currency);
+  if (!quoted.ok) {
+    return { ok: false, status: quoted.status, code: quoted.code, message: quoted.message };
   }
-  let cart = store.carts.get(userId);
-  if (!cart) cart = { userId, items: [], updatedAt: new Date().toISOString() };
+  const cart = cloneCart(userId, store.carts.get(userId));
+  if (!cart.updatedAt) cart.updatedAt = new Date().toISOString();
   const idx = cart.items.findIndex((line) => line.catalogItemId === product.id);
   const currentQty = idx >= 0 ? cart.items[idx].quantity || 0 : 0;
   const nextQty = currentQty + qty;
@@ -63,7 +79,7 @@ function addToCart({ store, userId, body }) {
     : '';
   const snapshot = {
     name: product.name,
-    price: Number(product.price) || 0,
+    price: quoted.price,
     imageUrl,
     sellerId: product.sellerId,
     unit: product.unit || '',
@@ -78,16 +94,14 @@ function addToCart({ store, userId, body }) {
   marketplaceCommerce.setCartHold(product, userId, nextQty);
   store.catalogItems.set(product.id, product);
   cart.updatedAt = new Date().toISOString();
-  store.carts.set(userId, cart);
-  if (key) {
-    store.cartMutations.set(key, {
-      userId,
-      catalogItemId: product.id,
-      quantity: qty,
-      at: cart.updatedAt,
-    });
+  const mutation = key
+    ? { id: mutationId, catalogItemId: product.id, quantity: qty, userId, at: cart.updatedAt }
+    : null;
+  if (!deferMutation) {
+    store.carts.set(userId, cart);
+    if (mutation) store.cartMutations.set(key, mutation);
   }
-  return { ok: true, status: 200, cart, replay: false };
+  return { ok: true, status: 200, cart, replay: false, mutation };
 }
 
 module.exports = { addToCart, mutationKey };

@@ -1,0 +1,10 @@
+[
+  { "text": "const v = req.get('idempotency-key');", "expect": 0 },
+  { "text": "const k = req.get('x-haraj-scheduler-key');", "expect": 0 },
+  { "text": "const x = checkoutAttempts.get(key);", "expect": 0 },
+  { "text": "const t = searchParams.get('token');", "expect": 0 },
+  { "text": "app.get('/cart', handler);", "expect": 1 },
+  { "text": "router.post('/items', handler);", "expect": 1 },
+  { "text": "// app.get('/commented-out', handler);", "expect": 0 },
+  { "text": "const demo = \"app.get('/not-real', x)\";", "expect": 0 }
+]

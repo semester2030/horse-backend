@@ -2,7 +2,7 @@
 
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const negotiation = require('./negotiation_engine');
+const negotiation = require('./src/modules/negotiation/negotiation_engine');
 const { createWsHub } = require('./ws_hub');
 
 function emptyStore() {
