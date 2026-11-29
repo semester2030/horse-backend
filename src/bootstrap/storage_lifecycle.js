@@ -115,27 +115,44 @@ function createStorageLifecycle(deps) {
           throw err;
         }
         const after = await identityStore.counts();
-        if (options.seedAdmin && after.admins === 0) {
+        if (options.seedAdmin) {
           const email = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
-          const password = String(process.env.ADMIN_PASSWORD || '');
+          const password = String(process.env.ADMIN_PASSWORD || '').trim();
           if (!email || !password) {
-            console.warn('[admin] تخطي تهيئة المدير: عند PostgreSQL يلزم ADMIN_EMAIL وADMIN_PASSWORD، بلا كلمة افتراضية');
+            if (after.admins === 0) {
+              console.warn('[admin] تخطي تهيئة المدير: عند PostgreSQL يلزم ADMIN_EMAIL وADMIN_PASSWORD، بلا كلمة افتراضية');
+            }
           } else {
             const { hashPassword } = require('../../admin/auth');
             const { permissionsForRole, ADMIN_ROLES } = require('../../admin/permissions');
             const { salt, hash } = hashPassword(password);
-            await identityStore.bootstrapAdmin({
-              id: newId(),
-              email,
-              name: 'مدير النظام',
-              role: ADMIN_ROLES.super_admin,
-              permissions: permissionsForRole(ADMIN_ROLES.super_admin),
-              passwordSalt: salt,
-              passwordHash: hash,
-              active: true,
-              createdAt: new Date().toISOString(),
-              updatedAt: new Date().toISOString(),
-            });
+            const now = new Date().toISOString();
+            const existing = await identityStore.findAdminByEmail(email);
+            if (existing && existing.admin) {
+              const admin = {
+                ...existing.admin,
+                passwordSalt: salt,
+                passwordHash: hash,
+                active: true,
+                updatedAt: now,
+              };
+              await identityStore.saveAdmin(admin, existing.version);
+              console.log(`[admin] تم مزامنة كلمة مرور المدير من البيئة (PostgreSQL): ${email}`);
+            } else if (after.admins === 0) {
+              await identityStore.bootstrapAdmin({
+                id: newId(),
+                email,
+                name: 'مدير النظام',
+                role: ADMIN_ROLES.super_admin,
+                permissions: permissionsForRole(ADMIN_ROLES.super_admin),
+                passwordSalt: salt,
+                passwordHash: hash,
+                active: true,
+                createdAt: now,
+                updatedAt: now,
+              });
+              console.log(`[admin] تم إنشاء مدير من البيئة (PostgreSQL): ${email}`);
+            }
           }
         }
         const { resumePendingDeletions } = require('../../account_lifecycle');
