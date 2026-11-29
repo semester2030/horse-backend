@@ -48,6 +48,7 @@ function createEmptyStore() {
     imageAssets: new Map(),
     celebrityProofAssets: new Map(),
     marketingRequests: new Map(),
+    celebrityOperatorAudit: [],
   };
 }
 

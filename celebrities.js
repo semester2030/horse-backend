@@ -398,15 +398,26 @@ function createCelebritiesApi({
   }
 
   async function listUserRecords() {
+    const byId = new Map();
     if (identityStore && typeof identityStore.listUsers === 'function') {
       try {
         const rows = await identityStore.listUsers();
         if (Array.isArray(rows)) {
-          return rows.map((row) => row.user || row).filter(Boolean);
+          for (const row of rows) {
+            const user = row.user || row;
+            if (user && user.id) byId.set(String(user.id), user);
+          }
         }
       } catch (_) { /* fall through */ }
     }
-    return [...store.users.values()];
+    for (const user of store.users.values()) {
+      if (!user || !user.id) continue;
+      const key = String(user.id);
+      if (!byId.has(key) || user.isOperatorPersona === true) {
+        byId.set(key, user);
+      }
+    }
+    return [...byId.values()];
   }
 
   function registerAppRoutes(app) {

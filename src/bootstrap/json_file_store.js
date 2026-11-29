@@ -189,6 +189,9 @@ function createJsonFileStore({ store, dataFile, dataDir, getOptions, getBackends
     } else {
       store.marketingRequests = new Map();
     }
+    store.celebrityOperatorAudit = Array.isArray(data.celebrityOperatorAudit)
+      ? data.celebrityOperatorAudit
+      : [];
     if (data.expertRequests && typeof data.expertRequests === 'object') {
       store.expertRequests = new Map(Object.entries(data.expertRequests));
     } else {
@@ -300,6 +303,7 @@ function createJsonFileStore({ store, dataFile, dataDir, getOptions, getBackends
         imageAssets: Object.fromEntries(store.imageAssets || []),
         celebrityProofAssets: Object.fromEntries(store.celebrityProofAssets || []),
         marketingRequests: Object.fromEntries(store.marketingRequests || []),
+        celebrityOperatorAudit: store.celebrityOperatorAudit || [],
         contactLeads: Object.fromEntries(store.contactLeads || []),
         storeOfferAttempts: Object.fromEntries(store.storeOfferAttempts || []),
         checkoutAttempts: Object.fromEntries(store.checkoutAttempts || []),

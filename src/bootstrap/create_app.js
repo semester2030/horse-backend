@@ -878,6 +878,18 @@ function createApp(userOptions = {}) {
     cfApiToken,
   });
 
+  const { createOperatorCelebritiesApi } = require('../../operator_celebrities');
+  const operatorCelebritiesApi = createOperatorCelebritiesApi({
+    store,
+    saveStore,
+    id,
+    auth,
+    requireSessionUser,
+    identityStore,
+    videoRuntime: { validateVideoLocation, normalizeVideoLocation },
+  });
+  operatorCelebritiesApi.registerAppRoutes(app);
+
     require('../modules/media/video_routes.js').registerVideoRoutes(app, { SHEEP_FEATURES_ENABLED, auth, cfAccountId, cfApiToken, cfFetchJson, detailMedia, domainStore, enrichVideoDistance, filterVideosByOwner, filterVideosForViewer, heritageTB, id, identityStore, isSheepSpecies, normalizeVideoLocation, paginateList, rejectSheepPaused, requireSessionUser, roles, saveStore, setListWindowHeaders, store, storeOffer, userRecord, validateVideoLocation, videoOwnership, viewerFromToken, writeVideo });
     require('../modules/media/video_engagement_routes.js').registerVideoEngagementRoutes(app, { auth, domainStore, id, loadVideoRow, requireSessionUser, saveStore, store, writeVideo });
 
