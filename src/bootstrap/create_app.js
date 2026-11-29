@@ -509,19 +509,6 @@ function createApp(userOptions = {}) {
   });
   professionalEntityApi.registerAppRoutes(app);
 
-  const { createCelebritiesApi } = require('../../celebrities');
-  const celebritiesApi = createCelebritiesApi({
-    store,
-    saveStore,
-    id,
-    auth,
-    requireSessionUser,
-    identityStore,
-    domainStore,
-    dataDir: DATA_DIR,
-  });
-  celebritiesApi.registerAppRoutes(app);
-
   const { createMarketingRequestsApi } = require('../../marketing_requests');
   const marketingRequestsApi = createMarketingRequestsApi({
     store,
@@ -877,6 +864,20 @@ function createApp(userOptions = {}) {
     haversineKm,
     cfApiToken,
   });
+
+  const { createCelebritiesApi } = require('../../celebrities');
+  const celebritiesApi = createCelebritiesApi({
+    store,
+    saveStore,
+    id,
+    auth,
+    requireSessionUser,
+    identityStore,
+    domainStore,
+    dataDir: DATA_DIR,
+    videoRuntime: { validateVideoLocation, normalizeVideoLocation },
+  });
+  celebritiesApi.registerAppRoutes(app);
 
   const { createOperatorCelebritiesApi } = require('../../operator_celebrities');
   const operatorCelebritiesApi = createOperatorCelebritiesApi({

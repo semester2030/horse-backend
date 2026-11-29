@@ -10,6 +10,10 @@ const OWNERSHIP_FIELD_KEYS = Object.freeze([
   'ownerId',
   'sellerId',
   'providerId',
+  // لا يُقبل من عميل عام — النشر باسم مشهور عبر /celebrities/me/listings أو /operator فقط
+  'celebrityUserId',
+  'publishedAsCelebrity',
+  'publishedByUserId',
 ]);
 
 /** Never mutable via ordinary owner PATCH. */

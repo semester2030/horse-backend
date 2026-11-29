@@ -329,6 +329,8 @@ function directoryCard(store, user, { publicBase } = {}) {
     canonicalUrl,
     publicationStatus: entity ? entity.publicationStatus || null : null,
     hasActivePublicPage: Boolean(activeSlug),
+    isOperatorPersona: user.isOperatorPersona === true,
+    managedByUserId: user.managedByUserId || null,
     offerCovers: covers,
     offerIds,
   };
@@ -351,6 +353,7 @@ function createCelebritiesApi({
   identityStore,
   domainStore,
   dataDir,
+  videoRuntime,
 }) {
   const rootDir = dataDir
     ? path.resolve(dataDir)
@@ -359,6 +362,10 @@ function createCelebritiesApi({
   const privateMediaDir = path.join(rootDir, 'celebrity-private');
   fs.mkdirSync(publicMediaDir, { recursive: true });
   fs.mkdirSync(privateMediaDir, { recursive: true });
+
+  const { validateVideoLocation, normalizeVideoLocation } = videoRuntime || {};
+  const { validateListingMedia } = require('./operator_celebrities');
+  const { applyDetailMediaToBody } = require('./detail_media');
 
   const upload = multer({
     storage: multer.memoryStorage(),
@@ -435,6 +442,153 @@ function createCelebritiesApi({
             { publicBase },
           ),
           directoryEligible: loaded.user.celebrityStatus === 'approved',
+        });
+      } catch (err) {
+        next(err);
+      }
+    });
+
+    /** نشر مباشر من صفحة المشهور المعتمد — الجلسة = صاحب الصفحة فقط */
+    app.post('/celebrities/me/listings', auth, requireSessionUser, async (req, res, next) => {
+      try {
+        const loaded = await loadUserRecord(req.authUserId);
+        if (!loaded) return res.status(404).json({ message: 'المستخدم غير موجود' });
+        ensureCelebrityFields(loaded.user);
+        if (loaded.user.celebrityStatus !== 'approved') {
+          return res.status(403).json({
+            message: 'النشر المباشر لمشاهير نوماس المعتمدين فقط',
+            code: 'CELEBRITY_NOT_APPROVED',
+          });
+        }
+        if (loaded.user.cannotLogin === true || loaded.user.isOperatorPersona === true) {
+          return res.status(403).json({
+            message: 'هذا الملف يُدار من حساب المطوّر فقط',
+            code: 'OPERATOR_PERSONA',
+          });
+        }
+
+        const locErr =
+          typeof validateVideoLocation === 'function' ? validateVideoLocation(req.body || {}) : null;
+        if (locErr) return res.status(400).json({ message: locErr });
+        const location =
+          typeof normalizeVideoLocation === 'function'
+            ? normalizeVideoLocation(req.body || {})
+            : req.body?.location || null;
+
+        const mediaCheck = validateListingMedia(req.body || {});
+        if (!mediaCheck.ok) return res.status(400).json({ message: mediaCheck.message });
+
+        const bodyType = String(req.body?.type || req.body?.species || 'horse').trim().toLowerCase();
+        const heritageTypes = ['horse', 'camel', 'falcon'];
+        if (!heritageTypes.includes(bodyType)) {
+          return res.status(400).json({ message: 'النوع: horse | camel | falcon' });
+        }
+
+        const applied = applyDetailMediaToBody(
+          { ...req.body, type: bodyType, species: bodyType },
+          { maxItems: 18 },
+        );
+        if (!applied.ok) return res.status(400).json({ message: applied.message });
+        const mediaBody = applied.body;
+
+        const pricingMode =
+          String(req.body?.pricingMode || '').trim() === 'auction' ? 'auction' : 'fixed';
+        const priceRaw = req.body?.price;
+        const price = priceRaw == null || priceRaw === '' ? null : Number(priceRaw);
+        if (pricingMode === 'fixed' && !(Number.isFinite(price) && price > 0)) {
+          return res.status(400).json({ message: 'أدخل سعرًا أو اختر على السوم' });
+        }
+
+        const uid = String(loaded.user.id);
+        const title = String(req.body?.title || '').trim().slice(0, 120) || 'إعلان';
+        const now = new Date().toISOString();
+        const listingId = String(req.body?.cloudflareVideoId || '').trim() || id();
+        const listing = {
+          id: listingId,
+          ...mediaBody,
+          title,
+          description: String(req.body?.description || '').trim().slice(0, 2000),
+          type: bodyType,
+          species: bodyType,
+          pricingMode,
+          price: pricingMode === 'auction' ? (Number.isFinite(price) ? price : 0) : price,
+          location,
+          city: location?.city || req.body?.city || '',
+          userId: uid,
+          ownerId: uid,
+          celebrityUserId: uid,
+          publishedByUserId: uid,
+          publishedAsCelebrity: true,
+          hidden: false,
+          status: 'active',
+          createdAt: now,
+          updatedAt: now,
+          likes: 0,
+          likedBy: [],
+          favorites: 0,
+          favoritedBy: [],
+        };
+        // لا تُقبل حقول ملكية من العميل
+        delete listing.sellerId;
+        delete listing.providerId;
+
+        store.videos.set(listingId, listing);
+        if (typeof saveStore === 'function') saveStore();
+        return res.status(201).json({
+          published: true,
+          listing: {
+            id: listing.id,
+            title: listing.title,
+            type: listing.type,
+            status: listing.status,
+            publishedAsCelebrity: true,
+            celebrityUserId: uid,
+          },
+        });
+      } catch (err) {
+        next(err);
+      }
+    });
+
+    /** ربط عرض موجود يملكه المشهور بصفحته (بدون إعادة رفع) */
+    app.post('/celebrities/me/listings/link', auth, requireSessionUser, async (req, res, next) => {
+      try {
+        const loaded = await loadUserRecord(req.authUserId);
+        if (!loaded) return res.status(404).json({ message: 'المستخدم غير موجود' });
+        ensureCelebrityFields(loaded.user);
+        if (loaded.user.celebrityStatus !== 'approved') {
+          return res.status(403).json({
+            message: 'الربط لمشاهير نوماس المعتمدين فقط',
+            code: 'CELEBRITY_NOT_APPROVED',
+          });
+        }
+        const uid = String(loaded.user.id);
+        const sourceId = String(req.body?.sourceListingId || req.body?.listingId || '').trim();
+        if (!sourceId) return res.status(400).json({ message: 'sourceListingId مطلوب' });
+        const video = store.videos.get(sourceId);
+        if (!video) return res.status(404).json({ message: 'العرض غير موجود' });
+        const owner = String(video.userId || video.ownerId || video.sellerId || '');
+        if (owner !== uid) {
+          return res.status(403).json({
+            message: 'يمكنك ربط عروضك فقط',
+            code: 'LISTING_NOT_OWNED',
+          });
+        }
+        video.celebrityUserId = uid;
+        video.publishedAsCelebrity = true;
+        video.publishedByUserId = uid;
+        video.hidden = false;
+        video.status = video.status === 'draft' ? 'active' : video.status || 'active';
+        video.updatedAt = new Date().toISOString();
+        store.videos.set(sourceId, video);
+        if (typeof saveStore === 'function') saveStore();
+        return res.json({
+          linked: true,
+          listing: {
+            id: video.id,
+            title: video.title || video.name || null,
+            publishedAsCelebrity: true,
+          },
         });
       } catch (err) {
         next(err);
@@ -778,7 +932,7 @@ function createCelebritiesApi({
           celebrityStatus: user.celebrityStatus,
           pathWithoutActivePage: card.hasActivePublicPage
             ? null
-            : 'لا توجد صفحة عامة نشطة — تُعرض بطاقة المشاهير وعروض الحساب المنشورة فقط. أنشئ أو فعّل صفحتي نوماس للرابط /s/{slug}.',
+            : 'لا توجد صفحة عامة نشطة — تُعرض بطاقة المشاهير وعروض الحساب المنشورة فقط. أنشئ أو فعّل «صفحتي نوماس» من الملف الشخصي لرابط المشاركة.',
         });
       } catch (err) {
         next(err);
