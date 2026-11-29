@@ -78,12 +78,42 @@ function publicAdmin(admin) {
   };
 }
 
+/**
+ * ينشئ المدير من ADMIN_EMAIL/ADMIN_PASSWORD، أو يزامن كلمة المرور إن وُجد الحساب.
+ * لا كلمة افتراضية في الكود — الإنتاج يعتمد على متغيرات Render فقط.
+ */
 function seedSuperAdmin(ctx) {
   if (ctx.identityStore) return;
-  if (ctx.store.adminUsers.size > 0) return;
-  const email = (process.env.ADMIN_EMAIL || 'admin@nomas.sa').toLowerCase().trim();
-  const password = process.env.ADMIN_PASSWORD || 'NomasAdmin2026!';
+  const email = String(process.env.ADMIN_EMAIL || 'admin@nomas.sa')
+    .toLowerCase()
+    .trim();
+  const password = String(process.env.ADMIN_PASSWORD || '').trim();
+  if (!password) {
+    if (ctx.store.adminUsers.size === 0) {
+      console.warn(
+        '[admin] لا يوجد مدير ولا ADMIN_PASSWORD — عيّن ADMIN_EMAIL وADMIN_PASSWORD على Render',
+      );
+    }
+    return;
+  }
+
+  const existing = [...ctx.store.adminUsers.values()].find(
+    (a) => String(a.email || '').toLowerCase() === email,
+  );
   const { salt, hash } = hashPassword(password);
+  const now = new Date().toISOString();
+
+  if (existing) {
+    existing.passwordSalt = salt;
+    existing.passwordHash = hash;
+    existing.active = true;
+    existing.updatedAt = now;
+    ctx.store.adminUsers.set(existing.id, existing);
+    ctx.saveStore();
+    console.log(`[admin] تم مزامنة كلمة مرور المدير من البيئة: ${email}`);
+    return;
+  }
+
   const adminId = ctx.id();
   const admin = {
     id: adminId,
@@ -94,12 +124,12 @@ function seedSuperAdmin(ctx) {
     passwordSalt: salt,
     passwordHash: hash,
     active: true,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
+    createdAt: now,
+    updatedAt: now,
   };
   ctx.store.adminUsers.set(adminId, admin);
   ctx.saveStore();
-  console.log(`[admin] تم إنشاء مدير افتراضي: ${email} — غيّر ADMIN_PASSWORD في الإنتاج`);
+  console.log(`[admin] تم إنشاء مدير من البيئة: ${email}`);
 }
 
 function createAdminAuthMiddleware(ctx) {
