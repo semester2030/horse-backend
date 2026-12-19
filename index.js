@@ -771,6 +771,7 @@ function requireSessionUser(req, res, next) {
 // لوحة الإدارة v2 API
 app.use('/admin/v2', createAdminRouter(adminCtx));
 registerAppVerificationRoutes(app, adminCtx, auth, requireSessionUser);
+require('./modules/live/live_bridge').registerLiveRoutes(app, { auth, requireSessionUser });
 registerAccountLifecycleRoutes(app, {
   store,
   saveStore,
