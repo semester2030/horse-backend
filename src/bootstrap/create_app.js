@@ -462,6 +462,7 @@ function createApp(userOptions = {}) {
     ? adminRouter.drainVerificationOps
     : async () => ({ drained: 0, pending: 0 });
   registerAppVerificationRoutes(app, adminCtx, auth, requireSessionUser);
+  require('../modules/live/live_bridge').registerLiveRoutes(app, { auth, requireSessionUser });
   registerAccountLifecycleRoutes(app, {
     store,
     saveStore,
