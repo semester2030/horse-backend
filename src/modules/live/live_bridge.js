@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const https = require('https');
@@ -31,7 +32,71 @@ function publicOrigins() {
 }
 
 function bridgeSecret() {
-  return env('NOMAS_LIVE_BRIDGE_SECRET') || env('NOMAS_LIVE_FEDERATION_SECRET');
+  // Only the dedicated bridge secret. The platform-internal federation secret must never be a fallback.
+  return env('NOMAS_LIVE_BRIDGE_SECRET');
+}
+
+const PRIVATE_ROLES = new Set(['PUBLISHER', 'VIEWER']);
+const refreshOwners = new Map();
+
+/**
+ * Server-only private-trial restriction. Identity comes from the protected NOMAS session
+ * (req.authUserId); roles and the channel scope come from server env, never from the client.
+ * Any missing/invalid/conflicting config denies everyone (fail closed).
+ */
+function privateConfig() {
+  try {
+    const accounts = JSON.parse(env('NOMAS_LIVE_PRIVATE_ACCOUNTS') || 'null');
+    const scope = JSON.parse(env('NOMAS_LIVE_PRIVATE_SCOPE') || 'null');
+    if (!accounts || typeof accounts !== 'object' || Array.isArray(accounts)) return null;
+    if (!scope || !scope.tenantId || !scope.applicationId || !scope.streamId) return null;
+    const entries = Object.entries(accounts);
+    if (entries.length < 2 || entries.length > 4) return null;
+    if (!entries.every(([id, role]) => id && PRIVATE_ROLES.has(role))) return null;
+    if (entries.filter(([, role]) => role === 'PUBLISHER').length !== 1) return null;
+    return {
+      accounts: new Map(entries),
+      scope: {
+        tenantId: String(scope.tenantId),
+        applicationId: String(scope.applicationId),
+        streamId: String(scope.streamId),
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function privateRoleFor(userId) {
+  const cfg = privateConfig();
+  if (!cfg) return null;
+  return cfg.accounts.get(String(userId)) || null;
+}
+
+function scopeAndRoleMatch(live, role) {
+  const cfg = privateConfig();
+  if (!cfg || !live) return false;
+  return live.tenantId === cfg.scope.tenantId
+    && live.applicationId === cfg.scope.applicationId
+    && live.streamId === cfg.scope.streamId
+    && live.role === role
+    && (live.canPublish === true) === (role === 'PUBLISHER');
+}
+
+function rememberRefreshOwner(nomasUserId, live) {
+  if (live?.refreshToken) {
+    refreshOwners.set(crypto.createHash('sha256').update(String(live.refreshToken)).digest('hex'), String(nomasUserId));
+    if (refreshOwners.size > 500) refreshOwners.delete(refreshOwners.keys().next().value);
+  }
+}
+
+function refreshOwnedByOther(nomasUserId, refreshToken) {
+  const owner = refreshOwners.get(crypto.createHash('sha256').update(String(refreshToken)).digest('hex'));
+  return Boolean(owner) && owner !== String(nomasUserId);
+}
+
+function notAllowed(res) {
+  return res.status(403).json({ message: 'البث المباشر غير متاح لهذا الحساب', code: 'LIVE_NOT_ALLOWED' });
 }
 
 function accountActive(user) {
@@ -181,10 +246,26 @@ function sessionPayload(nomasUserId, live) {
   };
 }
 
+async function respondSession(res, nomasUserId, role, live) {
+  if (!scopeAndRoleMatch(live, role)) {
+    // Platform answer does not match the configured role/scope: never hand out tokens; revoke best-effort.
+    if (live?.refreshToken) {
+      try { await liveFetch('/api/v1/federation/nomas/logout', { method: 'POST', body: { refreshToken: live.refreshToken } }); } catch { /* ignore */ }
+    }
+    return res.status(403).json({ message: 'البث المباشر غير متاح لهذا الحساب', code: 'LIVE_SCOPE_DENIED' });
+  }
+  rememberRefreshOwner(nomasUserId, live);
+  return res.json(sessionPayload(String(nomasUserId), live));
+}
+
 function registerLiveRoutes(app, { auth, requireSessionUser }) {
   app.get('/live/status', auth, requireSessionUser, async (req, res) => {
     if (!bridgeEnabled()) {
       return res.json({ enabled: false, canPublish: false, reason: 'BRIDGE_DISABLED' });
+    }
+    const role = privateRoleFor(req.authUserId);
+    if (!role) {
+      return res.json({ enabled: false, canPublish: false, reason: 'LIVE_NOT_ALLOWED' });
     }
     try {
       const result = await liveFetch(
@@ -198,13 +279,16 @@ function registerLiveRoutes(app, { auth, requireSessionUser }) {
           reason: result.status >= 500 ? 'FEDERATION_HTTP' : 'FEDERATION_DENIED',
         });
       }
+      if (result.json?.enabled !== true || !scopeAndRoleMatch(result.json, role)) {
+        return res.json({ enabled: false, canPublish: false, reason: 'LIVE_SCOPE_DENIED' });
+      }
       return res.json({
-        enabled: result.json?.enabled === true,
-        canPublish: result.json?.canPublish === true,
-        role: result.json?.role || null,
-        streamId: result.json?.streamId || null,
-        applicationId: result.json?.applicationId || null,
-        tenantId: result.json?.tenantId || null,
+        enabled: true,
+        canPublish: role === 'PUBLISHER',
+        role,
+        streamId: result.json.streamId,
+        applicationId: result.json.applicationId,
+        tenantId: result.json.tenantId,
       });
     } catch {
       return res.json({
@@ -223,6 +307,8 @@ function registerLiveRoutes(app, { auth, requireSessionUser }) {
     if (!accountActive(req.authUser)) {
       return res.status(403).json({ message: 'الحساب معطّل', code: 'ACCOUNT_DISABLED' });
     }
+    const role = privateRoleFor(req.authUserId);
+    if (!role) return notAllowed(res);
     try {
       const result = await liveFetch('/api/v1/federation/nomas/session', {
         method: 'POST',
@@ -232,7 +318,7 @@ function registerLiveRoutes(app, { auth, requireSessionUser }) {
         const mapped = mapLiveError(result);
         return res.status(mapped.status).json(mapped.body);
       }
-      return res.json(sessionPayload(String(req.authUserId), result.json));
+      return respondSession(res, req.authUserId, role, result.json);
     } catch {
       return res.status(503).json({ message: 'خدمة البث غير متاحة حاليًا', code: 'LIVE_UNAVAILABLE' });
     }
@@ -249,6 +335,9 @@ function registerLiveRoutes(app, { auth, requireSessionUser }) {
     if (!accountActive(req.authUser)) {
       return res.status(403).json({ message: 'الحساب معطّل', code: 'ACCOUNT_DISABLED' });
     }
+    const role = privateRoleFor(req.authUserId);
+    if (!role) return notAllowed(res);
+    if (refreshOwnedByOther(req.authUserId, refreshToken)) return notAllowed(res);
     try {
       const result = await liveFetch('/api/v1/federation/nomas/refresh', {
         method: 'POST',
@@ -262,24 +351,23 @@ function registerLiveRoutes(app, { auth, requireSessionUser }) {
         const mapped = mapLiveError(result);
         return res.status(mapped.status).json(mapped.body);
       }
-      return res.json(sessionPayload(String(req.authUserId), result.json));
+      return respondSession(res, req.authUserId, role, result.json);
     } catch {
       return res.status(503).json({ message: 'خدمة البث غير متاحة حاليًا', code: 'LIVE_UNAVAILABLE' });
     }
   });
 
   app.post('/live/logout', auth, requireSessionUser, async (req, res) => {
+    // Ownership: only the caller's own refresh token is revoked. A client-supplied liveUserId is ignored.
     const refreshToken = String(req.body?.refreshToken || '').trim();
-    const liveUserId = String(req.body?.liveUserId || '').trim();
     try {
-      if (bridgeEnabled() && (refreshToken || liveUserId)) {
+      if (bridgeEnabled() && refreshToken && privateRoleFor(req.authUserId)
+        && !refreshOwnedByOther(req.authUserId, refreshToken)) {
         await liveFetch('/api/v1/federation/nomas/logout', {
           method: 'POST',
-          body: {
-            ...(refreshToken ? { refreshToken } : {}),
-            ...(liveUserId ? { liveUserId } : {}),
-          },
+          body: { refreshToken },
         });
+        refreshOwners.delete(crypto.createHash('sha256').update(refreshToken).digest('hex'));
       }
     } catch {
       // Logout of NOMAS must succeed even if the live platform is down.
