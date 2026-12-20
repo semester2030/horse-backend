@@ -36,7 +36,6 @@ function bridgeSecret() {
   return env('NOMAS_LIVE_BRIDGE_SECRET');
 }
 
-const PRIVATE_ROLES = new Set(['PUBLISHER', 'VIEWER']);
 const refreshOwners = new Map();
 
 /**
@@ -46,16 +45,15 @@ const refreshOwners = new Map();
  */
 function privateConfig() {
   try {
-    const accounts = JSON.parse(env('NOMAS_LIVE_PRIVATE_ACCOUNTS') || 'null');
+    // Single-publisher trial: exactly one stable NOMAS user id, one PUBLISHER role, one channel scope.
+    // The legacy multi-account variable must be absent, so no second account can ever be added silently.
+    if (env('NOMAS_LIVE_PRIVATE_ACCOUNTS')) return null;
+    const publisherId = env('NOMAS_LIVE_PRIVATE_PUBLISHER_ID');
+    if (!publisherId || !/^[A-Za-z0-9_-]{8,128}$/.test(publisherId)) return null;
     const scope = JSON.parse(env('NOMAS_LIVE_PRIVATE_SCOPE') || 'null');
-    if (!accounts || typeof accounts !== 'object' || Array.isArray(accounts)) return null;
     if (!scope || !scope.tenantId || !scope.applicationId || !scope.streamId) return null;
-    const entries = Object.entries(accounts);
-    if (entries.length < 2 || entries.length > 4) return null;
-    if (!entries.every(([id, role]) => id && PRIVATE_ROLES.has(role))) return null;
-    if (entries.filter(([, role]) => role === 'PUBLISHER').length !== 1) return null;
     return {
-      accounts: new Map(entries),
+      publisherId,
       scope: {
         tenantId: String(scope.tenantId),
         applicationId: String(scope.applicationId),
@@ -70,7 +68,7 @@ function privateConfig() {
 function privateRoleFor(userId) {
   const cfg = privateConfig();
   if (!cfg) return null;
-  return cfg.accounts.get(String(userId)) || null;
+  return String(userId) === cfg.publisherId ? 'PUBLISHER' : null;
 }
 
 function scopeAndRoleMatch(live, role) {
@@ -79,8 +77,9 @@ function scopeAndRoleMatch(live, role) {
   return live.tenantId === cfg.scope.tenantId
     && live.applicationId === cfg.scope.applicationId
     && live.streamId === cfg.scope.streamId
-    && live.role === role
-    && (live.canPublish === true) === (role === 'PUBLISHER');
+    && role === 'PUBLISHER'
+    && live.role === 'PUBLISHER'
+    && live.canPublish === true;
 }
 
 function rememberRefreshOwner(nomasUserId, live) {

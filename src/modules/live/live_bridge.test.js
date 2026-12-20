@@ -251,10 +251,7 @@ describe('NOMAS live bridge enabled with mock federation', () => {
       },
     });
     process.env.LIVE_PLATFORM_API_ORIGIN = `http://127.0.0.1:${federation.address().port}`;
-    process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS = JSON.stringify({
-      [publisher.userId]: 'PUBLISHER',
-      [viewer.userId]: 'VIEWER',
-    });
+    process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID = publisher.userId;
     process.env.NOMAS_LIVE_PRIVATE_SCOPE = JSON.stringify({
       tenantId: 'tenant-private', applicationId: 'app-private', streamId: 'stream-private',
     });
@@ -286,19 +283,26 @@ describe('NOMAS live bridge enabled with mock federation', () => {
     assert.equal(session.json.nomasUserId, publisher.userId);
   });
 
-  it('blocks an authenticated viewer from publishing by direct session request', async () => {
+  it('blocks another account even if the platform maps it as a viewer', async () => {
     const status = await request(server, { method: 'GET', path: '/live/status', token: viewer.token });
     assert.equal(status.status, 200);
-    assert.equal(status.json.enabled, true);
+    assert.equal(status.json.enabled, false);
     assert.equal(status.json.canPublish, false);
-    const session = await request(server, {
-      method: 'POST',
-      path: '/live/session',
-      token: viewer.token,
-      body: {},
-    });
-    assert.equal(session.status, 200);
-    assert.equal(session.json.canPublish, false);
+    assert.equal(status.json.reason, 'LIVE_NOT_ALLOWED');
+    const session = await request(server, { method: 'POST', path: '/live/session', token: viewer.token, body: {} });
+    assert.equal(session.status, 403);
+    assert.equal(session.json.accessToken, undefined);
+  });
+
+  it('lets the single publisher hold a publish and a self-view session at the same time', async () => {
+    const a = await request(server, { method: 'POST', path: '/live/session', token: publisher.token, body: {} });
+    const b = await request(server, { method: 'POST', path: '/live/session', token: publisher.token, body: {} });
+    for (const s of [a, b]) {
+      assert.equal(s.status, 200);
+      assert.equal(s.json.role, 'PUBLISHER');
+      assert.equal(s.json.canPublish, true);
+      assert.equal(s.json.nomasUserId, publisher.userId);
+    }
   });
 
   it('rejects guest session minting', async () => {
@@ -326,19 +330,27 @@ describe('NOMAS live bridge enabled with mock federation', () => {
     assert.equal(federation.calls.length, before);
   });
 
-  it('denies everyone when private config is missing, fail closed', async () => {
-    const saved = process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS;
-    delete process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS;
+  it('denies everyone when private config is missing or has an extra account, fail closed', async () => {
+    const saved = process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID;
+    delete process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID;
     const status = await request(server, { method: 'GET', path: '/live/status', token: publisher.token });
     assert.equal(status.json.enabled, false);
     assert.equal(status.json.reason, 'LIVE_NOT_ALLOWED');
     const session = await request(server, { method: 'POST', path: '/live/session', token: publisher.token, body: {} });
     assert.equal(session.status, 403);
-    // Two publishers is a role conflict, also denied.
-    process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS = JSON.stringify({ [publisher.userId]: 'PUBLISHER', [viewer.userId]: 'PUBLISHER' });
-    const conflict = await request(server, { method: 'GET', path: '/live/status', token: viewer.token });
-    assert.equal(conflict.json.enabled, false);
-    process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS = saved;
+    process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID = saved;
+    // A leftover multi-account variable invalidates the single-publisher config.
+    process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS = JSON.stringify({ [publisher.userId]: 'PUBLISHER', [viewer.userId]: 'VIEWER' });
+    const extra = await request(server, { method: 'GET', path: '/live/status', token: publisher.token });
+    assert.equal(extra.json.enabled, false);
+    delete process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS;
+    // Comma-separated or malformed ids are rejected.
+    process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID = `${publisher.userId},${viewer.userId}`;
+    const multi = await request(server, { method: 'GET', path: '/live/status', token: publisher.token });
+    assert.equal(multi.json.enabled, false);
+    process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID = saved;
+    const ok = await request(server, { method: 'GET', path: '/live/status', token: publisher.token });
+    assert.equal(ok.json.enabled, true);
   });
 
   it('denies when the platform role or channel scope differs from the configured one', async () => {
@@ -356,20 +368,35 @@ describe('NOMAS live bridge enabled with mock federation', () => {
       method: 'POST', path: '/live/session', token: viewer.token,
       body: { nomasUserId: publisher.userId, role: 'PUBLISHER', tenantId: 'x', streamId: 'y' },
     });
-    assert.equal(spoof.status, 200);
-    assert.equal(spoof.json.nomasUserId, viewer.userId);
-    assert.equal(spoof.json.canPublish, false);
+    assert.equal(spoof.status, 403);
+    assert.equal(spoof.json.accessToken, undefined);
+  });
+
+  it('denies the publisher if the platform answers with a non-publisher role', async () => {
+    const savedOrigin = process.env.LIVE_PLATFORM_API_ORIGIN;
+    const demoted = await startMockFederation({
+      secret: 'test-federation-secret',
+      users: { [publisher.userId]: { enabled: true, canPublish: false, role: 'VIEWER', streamId: 'stream-private', applicationId: 'app-private', tenantId: 'tenant-private' } },
+    });
+    process.env.LIVE_PLATFORM_API_ORIGIN = `http://127.0.0.1:${demoted.address().port}`;
+    const status = await request(server, { method: 'GET', path: '/live/status', token: publisher.token });
+    assert.equal(status.json.enabled, false);
+    assert.equal(status.json.reason, 'LIVE_SCOPE_DENIED');
+    const session = await request(server, { method: 'POST', path: '/live/session', token: publisher.token, body: {} });
+    assert.equal(session.status, 403);
+    assert.equal(session.json.accessToken, undefined);
+    process.env.LIVE_PLATFORM_API_ORIGIN = savedOrigin;
+    await new Promise((resolve) => demoted.close(resolve));
   });
 
   it('refresh works for the owner and is denied for a stranger or another owner token', async () => {
     const pubSession = await request(server, { method: 'POST', path: '/live/session', token: publisher.token, body: {} });
-    const viewSession = await request(server, { method: 'POST', path: '/live/session', token: viewer.token, body: {} });
     const ok = await request(server, { method: 'POST', path: '/live/refresh', token: publisher.token, body: { refreshToken: pubSession.json.refreshToken } });
     assert.equal(ok.status, 200);
     assert.equal(ok.json.canPublish, true);
     const crossed = await request(server, { method: 'POST', path: '/live/refresh', token: viewer.token, body: { refreshToken: pubSession.json.refreshToken } });
     assert.equal(crossed.status, 403);
-    const stranger2 = await request(server, { method: 'POST', path: '/live/refresh', token: stranger.token, body: { refreshToken: viewSession.json.refreshToken } });
+    const stranger2 = await request(server, { method: 'POST', path: '/live/refresh', token: stranger.token, body: { refreshToken: pubSession.json.refreshToken } });
     assert.equal(stranger2.status, 403);
   });
 
@@ -425,8 +452,7 @@ describe('NOMAS live bridge when the platform is down', () => {
     server = await listen(runtime.app);
     const first = await register(server, 'down-live@nomas.test');
     token = first.token;
-    const second = await register(server, 'down-live-2@nomas.test');
-    process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS = JSON.stringify({ [first.userId]: 'PUBLISHER', [second.userId]: 'VIEWER' });
+    process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID = first.userId;
     process.env.NOMAS_LIVE_PRIVATE_SCOPE = JSON.stringify({ tenantId: 't', applicationId: 'a', streamId: 's' });
   });
 
@@ -476,8 +502,7 @@ describe('NOMAS live bridge HTTPS origin requirements', () => {
     server = await listen(runtime.app);
     const first = await register(server, 'https-live@nomas.test');
     token = first.token;
-    const second = await register(server, 'https-live-2@nomas.test');
-    process.env.NOMAS_LIVE_PRIVATE_ACCOUNTS = JSON.stringify({ [first.userId]: 'PUBLISHER', [second.userId]: 'VIEWER' });
+    process.env.NOMAS_LIVE_PRIVATE_PUBLISHER_ID = first.userId;
     process.env.NOMAS_LIVE_PRIVATE_SCOPE = JSON.stringify({ tenantId: 't', applicationId: 'a', streamId: 's' });
   });
 
